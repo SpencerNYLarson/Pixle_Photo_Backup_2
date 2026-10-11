@@ -3,7 +3,12 @@ from pathlib import Path
 
 from PIL import Image
 
-from pixle_backup.core.dedup import extract_secondary_key, media_type, sha256_file
+from pixle_backup.core.dedup import (
+    directory_hash_set,
+    extract_secondary_key,
+    media_type,
+    sha256_file,
+)
 
 
 def test_sha256_known_vector(tmp_path: Path) -> None:
@@ -33,6 +38,17 @@ def _write_jpeg(path: Path, *, taken: str | None) -> None:
         exif = Image.Exif()
         exif[36867] = taken
         image.save(path, exif=exif)
+
+
+def test_directory_hash_set(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "a.bin").write_bytes(b"abc")
+    (tmp_path / "b.bin").write_bytes(b"def")
+    assert directory_hash_set(tmp_path) == {
+        hashlib.sha256(b"abc").hexdigest(),
+        hashlib.sha256(b"def").hexdigest(),
+    }
+    assert directory_hash_set(tmp_path / "missing") == set()
 
 
 def test_secondary_key_requires_datetime_original(tmp_path: Path) -> None:

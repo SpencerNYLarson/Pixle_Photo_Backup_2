@@ -29,6 +29,26 @@ def sha256_file(path: str | Path) -> str:
     return digest.hexdigest()
 
 
+def directory_hash_set(root: str | Path) -> set[str]:
+    """SHA-256 of every file under root (v1 fidelity: destination is re-hashed).
+
+    Unreadable files are skipped rather than failing the whole scan; a skipped
+    file can only cause a re-push, never a wrong deletion.
+    """
+    digests: set[str] = set()
+    directory = Path(root)
+    if not directory.is_dir():
+        return digests
+    for path in directory.rglob("*"):
+        if not path.is_file():
+            continue
+        try:
+            digests.add(sha256_file(path))
+        except OSError:
+            continue
+    return digests
+
+
 def media_type(path: str | Path) -> str:
     suffix = Path(path).suffix.lower()
     if suffix in IMAGE_SUFFIXES:

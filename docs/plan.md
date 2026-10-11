@@ -287,7 +287,7 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
 - [x] **4. AdbDevice + fake adb.**
       → adapter tests green (argv table incl. spaces/quotes/unicode, `df`/`find`
       fixtures, retry/backoff via injected sleep); contract suite green vs fake adb.
-- [ ] **5. Push pipeline vs sim.**
+- [x] **5. Push pipeline vs sim.**
       → files land (content hashes match), 2×+reserve enforced (`free = need-1` ⇒
       refuse), unique archive, source-tree layout preserved, dry-run inert,
       `ready_at` exact.

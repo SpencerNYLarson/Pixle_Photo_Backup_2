@@ -6,14 +6,40 @@ milestone lands.
 
 ## Lifecycle
 
-**Push:** validate config -> preflight -> scan source -> select batch -> tar ->
-push -> extract -> verify extraction -> record batch + `ready_at` -> arm resume.
+**Push** (implemented):
+
+1. Refuse if a batch is already open (`current_batch` set) — run `resume` first.
+2. Preflight: source exists, destination writable, device selected and ready,
+   required commands present.
+3. Scan source (smallest-first; excludes `Thumbs.db`, `desktop.ini`, `*.tmp`,
+   `*.temp`).
+4. Dedup: skip files whose SHA-256 is already in the destination tree, or whose
+   EXIF secondary key is in the index.
+5. Select what fits: capacity = `(free - reserve) // 2` (archive and extracted
+   files coexist on the device, see space model below).
+6. Create the archive (source-relative layout preserved, unique name
+   `pixle_batch_<batch_id>.tar.gz`), push, extract, verify presence of every
+   file, then remove the archive from the device.
+7. Record the batch: per-file `pushed` flags, `push_completed_at = now`,
+   `ready_at = push_completed_at + wait`. Nothing is deleted here; a failed push
+   leaves the batch `pushing` and blocks further pushes until resolved.
+
+The staging folder is **not** `.nomedia`-marked (deliberate v1 change): Google
+Photos normally skips `.nomedia` folders, and since the upload cannot be
+machine-verified, hiding the folder risks deleting originals with no cloud copy.
 
 **Resume:** wait gate -> device sanity -> presence check -> copy + verify local
 source to PC destination -> delete verified files (remote, then local) -> record
-per-file results -> complete.
+per-file results -> complete. *(filled in M6)*
 
-*(filled in M5/M6)*
+## Device space model
+
+    reserve = max(free x android.percentFree, android.absoluteBytes)
+    batch capacity = (free - reserve) // 2
+
+The factor of two covers the archive and the extracted files coexisting on the
+device until extraction finishes. A file that does not fit waits for a later
+batch; if nothing fits, push refuses without touching state.
 
 ## Safety invariants
 
@@ -167,8 +193,9 @@ one-shot faults (`fail_next_push/extract/list/remove`, `corrupt_write`,
 
 ## Dedup
 
-- SHA-256 is the primary identity, both within a scan and against the
-  destination index (`by_sha256`).
+- SHA-256 is the primary identity. Each push hashes the destination tree
+  (v1 fidelity — catches files added outside the tool); the persisted index is
+  used for secondary keys now and for hash lookups as a later optimization.
 - The EXIF secondary key
   (`DateTimeOriginal|SubsecTimeOriginal|Make|Model|Orientation|W|H|ext`) is only
   used to skip re-pushing a file the destination already holds. v2 requires
