@@ -277,7 +277,7 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
       per milestone).
       → fresh `.venv`, `pip install -e .`, `pixle-backup --version`, `ruff check`
       exit 0, `pytest` shows ≥1 real collected test.
-- [ ] **2. Core logic** — models, wait (formula + boundary), dedup, manifest (atomic
+- [x] **2. Core logic** — models, wait (formula + boundary), dedup, manifest (atomic
       writes), config schema + validation, path guards, exit-code table.
       → unit tests incl. boundary at `ready_at -1s`/`ready_at`, corrupt state leaves
       file byte-identical, disjointness rejection, NFC≡NFD.

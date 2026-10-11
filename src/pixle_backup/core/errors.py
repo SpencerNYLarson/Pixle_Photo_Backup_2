@@ -1,0 +1,41 @@
+"""Exit codes and typed errors.
+
+The exit code table is the contract documented in docs/design.md.
+"""
+
+from __future__ import annotations
+
+from enum import IntEnum
+from typing import ClassVar
+
+
+class ExitCode(IntEnum):
+    SUCCESS = 0
+    USAGE = 2
+    PREFLIGHT_FAILED = 3
+    WAIT_NOT_ELAPSED = 4
+    DEVICE_UNAVAILABLE = 5
+    VERIFICATION_FAILED = 6
+    STATE_INCONSISTENT = 7
+
+
+class PixleError(Exception):
+    """Base class for expected failures carrying an exit code."""
+
+    exit_code: ClassVar[ExitCode]
+
+
+class ConfigError(PixleError):
+    """Configuration missing, malformed, or unsafe."""
+
+    exit_code = ExitCode.PREFLIGHT_FAILED
+
+
+class StateError(PixleError):
+    """State files missing, corrupt, or inconsistent: hard stop."""
+
+    exit_code = ExitCode.STATE_INCONSISTENT
+
+
+class PathGuardError(StateError):
+    """A path failed a containment or safety guard."""
