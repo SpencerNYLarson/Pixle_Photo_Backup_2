@@ -270,7 +270,7 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
 
 ## Milestones (each ends with a verifiable check)
 
-- [ ] **1. Reset & scaffold** — commit current deletions (v1 stays at `5f85b14`, tag
+- [x] **1. Reset & scaffold** — commit current deletions (v1 stays at `5f85b14`, tag
       optional); new tree; pyproject (`requires-python >=3.11`, ruff); pytest; drop
       the broken `.pixel_venv`; rewrite `.github/copilot-instructions.md` for v2;
       create `docs/design.md` + `docs/testing.md` skeletons (owned here and updated
