@@ -281,7 +281,7 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
       writes), config schema + validation, path guards, exit-code table.
       → unit tests incl. boundary at `ready_at -1s`/`ready_at`, corrupt state leaves
       file byte-identical, disjointness rejection, NFC≡NFD.
-- [ ] **3. Device port + SimDevice + contract suite.**
+- [x] **3. Device port + SimDevice + contract suite.**
       → contract suite green vs sim; one test per interface method + each
       `DeviceError` + fault knobs.
 - [ ] **4. AdbDevice + fake adb.**

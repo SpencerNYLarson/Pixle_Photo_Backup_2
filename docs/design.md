@@ -137,6 +137,34 @@ Rules:
 - Statistics count only `destination_verified` files; re-runs must not
   double-count (a batch folds into statistics exactly once, at completion).
 
+## Device contract
+
+`src/pixle_backup/device/base.py` defines the port; `tests/contract/` is the
+conformance suite every adapter (sim, fake adb, emulator, real adb) must pass
+unchanged.
+
+| Operation | Semantics |
+|---|---|
+| `list_devices` | attached devices with state (`device`/`offline`/`unauthorized`/`unknown`); empty when none |
+| `state(serial)` | state of a specific serial; missing serial raises `DeviceNotFoundError` |
+| `wait_ready(serial, timeout)` | returns when usable; raises `DeviceOfflineError`/`DeviceUnauthorizedError` |
+| `capabilities(serial)` | `{command: bool}` for `tar`, `find`, `rm`, `df`, `mkdir`, ... |
+| `free_bytes(serial, path)` | free space in bytes |
+| `mkdir` | create directory tree; idempotent |
+| `push` | copy a local file into an existing remote dir; returns the remote path |
+| `extract_archive(dir, archive)` | extract archive (a file in `dir`) into `dir`, nested layout preserved |
+| `list_files(dir)` | recursive file paths relative to `dir`, POSIX, sorted; missing dir raises, empty dir returns `[]` |
+| `remove(path)` | delete a file; idempotent for missing files; refuses directories |
+| `prune_empty_dirs(dir)` | remove empty subdirectories bottom-up; `dir` itself stays |
+
+Rules: every operation takes an optional timeout (per-call override on top of
+configured defaults). Errors are typed: `DeviceOfflineError`,
+`DeviceUnauthorizedError`, `DeviceNotFoundError`, `DevicePermissionError`,
+`DeviceTimeoutError`, `DeviceWriteError` (all exit code 5). SimDevice maps
+device paths onto a directory (`/sdcard/x` -> `root/sdcard/x`) and injects
+one-shot faults (`fail_next_push/extract/list/remove`, `corrupt_write`,
+`disconnect_mid_transfer`).
+
 ## Dedup
 
 - SHA-256 is the primary identity, both within a scan and against the
