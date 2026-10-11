@@ -1,5 +1,4 @@
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 
@@ -8,28 +7,13 @@ from pixle_backup.core.errors import PreflightError, StateError
 from pixle_backup.core.manifest import BATCHES_FILENAME, load_batches
 from pixle_backup.core.models import BatchStatus
 from pixle_backup.device.base import DeviceWriteError
-from pixle_backup.pipeline.push import push_batch
 
-from .conftest import PushEnv
+from .conftest import PushEnv, run_push, write_file
 
 STAGING = "/sdcard/DCIM/PixleBackup"
 STAGING_REL = "sdcard/DCIM/PixleBackup"
 
-
-def write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-
-
-def run_push(env: PushEnv, *, dry_run: bool = False):
-    return push_batch(
-        env.config,
-        env.device,
-        clock=env.clock,
-        state_dir=env.state_dir,
-        workspace=env.workspace,
-        dry_run=dry_run,
-    )
+write = write_file
 
 
 def test_push_lands_files_with_matching_hashes_and_preserved_layout(push_env: PushEnv) -> None:

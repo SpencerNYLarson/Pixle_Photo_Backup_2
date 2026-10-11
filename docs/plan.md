@@ -291,7 +291,7 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
       → files land (content hashes match), 2×+reserve enforced (`free = need-1` ⇒
       refuse), unique archive, source-tree layout preserved, dry-run inert,
       `ready_at` exact.
-- [ ] **6. Finalize pipeline vs sim + fake clock.**
+- [x] **6. Finalize pipeline vs sim + fake clock.**
       → all named safety tests pass; crash-between-deletes reconciles; re-run is a
       no-op.
 - [ ] **7. CLI + sim dev mode** (`PIXLE_*` env contract).

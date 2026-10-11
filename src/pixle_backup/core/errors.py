@@ -41,5 +41,11 @@ class StateError(PixleError):
     exit_code = ExitCode.STATE_INCONSISTENT
 
 
+class WaitNotElapsedError(PixleError):
+    """The batch wait period has not elapsed; nothing was mutated."""
+
+    exit_code = ExitCode.WAIT_NOT_ELAPSED
+
+
 class PathGuardError(StateError):
     """A path failed a containment or safety guard."""

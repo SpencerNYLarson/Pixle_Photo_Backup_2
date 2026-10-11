@@ -1,0 +1,197 @@
+"""Finalize pipeline: wait gate, presence check, copy+verify, cleanup, complete.
+
+Resume is idempotent and reconciles from real state:
+
+- A file already ``destination_verified`` skips the copy.
+- A file already ``remote_deleted`` skips the device delete.
+- Per-file flags are saved after every file, so a crash between the remote and
+  local delete is reconciled by a re-run.
+- Per-file failures (copy/verify/delete) leave the batch ``finalizing`` and are
+  retried by the next resume; a file missing from the device at resume keeps
+  its local copy and is reported as a warning (non-blocking).
+"""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from pixle_backup.clock import Clock
+from pixle_backup.config import Config
+from pixle_backup.core.dedup import extract_secondary_key
+from pixle_backup.core.errors import PreflightError, StateError, WaitNotElapsedError
+from pixle_backup.core.manifest import (
+    BATCHES_FILENAME,
+    INDEX_FILENAME,
+    begin_finalize,
+    complete_batch,
+    load_batches,
+    load_index,
+    record_index_entries,
+    save_batches,
+    save_index,
+)
+from pixle_backup.core.models import BatchStatus
+from pixle_backup.core.pathguard import resolve_under
+from pixle_backup.core.verify import copy_verify
+from pixle_backup.core.wait import can_finalize
+from pixle_backup.device.base import Device, DeviceError
+from pixle_backup.pipeline.preflight import run_preflight, select_device
+
+
+@dataclass
+class FinalizeOutcome:
+    performed: bool
+    batch_id: str | None
+    verified_count: int = 0
+    deleted_count: int = 0
+    duplicates_moved: int = 0
+    failures: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    pending_files: int = 0
+    pending_bytes: int = 0
+
+
+def finalize_batch(
+    config: Config,
+    device: Device,
+    *,
+    clock: Clock,
+    state_dir: Path,
+    dry_run: bool = False,
+) -> FinalizeOutcome:
+    state_dir = Path(state_dir)
+    state_path = state_dir / BATCHES_FILENAME
+    state = load_batches(state_path)
+    if state.current_batch is None:
+        return FinalizeOutcome(performed=False, batch_id=None)
+    batch = state.batch(state.current_batch)
+    if batch.status is BatchStatus.COMPLETE:
+        raise StateError(f"state inconsistency: current batch {batch.batch_id} is already complete")
+
+    now = clock.now()
+    if not can_finalize(now, batch.ready_at):
+        assert batch.ready_at is not None
+        remaining = batch.ready_at - now
+        raise WaitNotElapsedError(
+            f"wait period not elapsed: ready at {batch.ready_at.isoformat()}"
+            f" ({remaining} remaining)"
+        )
+
+    report = run_preflight(config, device)
+    if report.failures:
+        raise PreflightError("; ".join(report.failures))
+    serial = select_device(device, config).serial
+
+    listing = set(device.list_files(serial, config.android_path))
+    if batch.archive_name in listing:
+        try:
+            device.remove(serial, _remote_path(config, batch.archive_name))
+        except DeviceError:
+            pass
+        listing.discard(batch.archive_name)
+
+    if dry_run:
+        pending = [entry for entry in batch.files if not entry.local_deleted]
+        return FinalizeOutcome(
+            performed=False,
+            batch_id=batch.batch_id,
+            pending_files=len(pending),
+            pending_bytes=sum(entry.size_bytes for entry in pending),
+        )
+
+    if batch.status is BatchStatus.PUSHED:
+        begin_finalize(batch)
+        save_batches(state, state_path)
+
+    verified_now = 0
+    for entry in batch.files:
+        if entry.destination_verified:
+            continue
+        result = copy_verify(config.source_path, config.destination_path, entry.rel_path)
+        if result.verified:
+            entry.duplicate = result.duplicate
+            batch.mark_verified(entry.rel_path)
+            verified_now += 1
+        else:
+            batch.mark_error(entry.rel_path, result.error or "verification failed")
+    save_batches(state, state_path)
+
+    index = load_index(state_dir / INDEX_FILENAME)
+    entries = []
+    for entry in batch.files:
+        if not entry.destination_verified or not entry.sha256:
+            continue
+        source = resolve_under(config.source_path, entry.rel_path)
+        secondary = extract_secondary_key(source) if source.is_file() else None
+        entries.append((entry.sha256, secondary, entry.rel_path))
+    if entries:
+        record_index_entries(index, entries)
+        save_index(index, state_dir / INDEX_FILENAME)
+
+    warnings: list[str] = []
+    duplicates_moved = 0
+    absent = {
+        entry.rel_path
+        for entry in batch.files
+        if not entry.remote_deleted and entry.rel_path not in listing
+    }
+    for entry in batch.files:
+        if entry.local_deleted or not entry.destination_verified:
+            continue
+        if entry.rel_path in absent:
+            warnings.append(
+                f"{entry.rel_path}: not present on device at resume; local copy kept"
+            )
+            continue
+        if not entry.remote_deleted:
+            try:
+                device.remove(serial, _remote_path(config, entry.rel_path))
+                batch.mark_remote_deleted(entry.rel_path)
+            except DeviceError as exc:
+                batch.mark_error(entry.rel_path, f"remote delete failed: {exc}")
+                save_batches(state, state_path)
+                continue
+        local = resolve_under(config.source_path, entry.rel_path)
+        try:
+            if local.exists():
+                if entry.duplicate:
+                    duplicates_dir = config.source_path.parent / "duplicates"
+                    target = duplicates_dir / Path(entry.rel_path)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(local), str(target))
+                    duplicates_moved += 1
+                else:
+                    local.unlink()
+            batch.mark_local_deleted(entry.rel_path)
+        except OSError as exc:
+            batch.mark_error(entry.rel_path, f"local delete failed: {exc}")
+        save_batches(state, state_path)
+
+    try:
+        device.prune_empty_dirs(serial, config.android_path)
+    except DeviceError as exc:
+        warnings.append(f"device prune failed: {exc}")
+
+    failures = [
+        f"{entry.rel_path}: {entry.error}" for entry in batch.files if entry.error is not None
+    ]
+    if not failures:
+        complete_batch(state, batch)
+    save_batches(state, state_path)
+
+    deleted = sum(1 for entry in batch.files if entry.local_deleted and entry.remote_deleted)
+    return FinalizeOutcome(
+        performed=True,
+        batch_id=batch.batch_id,
+        verified_count=verified_now,
+        deleted_count=deleted,
+        duplicates_moved=duplicates_moved,
+        failures=failures,
+        warnings=warnings,
+    )
+
+
+def _remote_path(config: Config, rel_path: str) -> str:
+    return f"{config.android_path.rstrip('/')}/{rel_path}"

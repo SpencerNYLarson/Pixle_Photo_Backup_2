@@ -179,6 +179,18 @@ def test_record_dedup_updates_statistics() -> None:
     assert state.statistics.total_bytes_saved_by_dedup == 42
 
 
+def test_success_clears_previous_error() -> None:
+    batch = make_batch()
+    batch.mark_pushed("a/photo.jpg")
+    batch.mark_error("a/photo.jpg", "boom")
+    assert batch.file("a/photo.jpg").error == "boom"
+    batch.mark_verified("a/photo.jpg")
+    assert batch.file("a/photo.jpg").error is None
+    batch.mark_error("a/photo.jpg", "boom again")
+    batch.mark_remote_deleted("a/photo.jpg")
+    assert batch.file("a/photo.jpg").error is None
+
+
 def test_index_roundtrip_and_entries(tmp_path: Path) -> None:
     index = DestinationIndex()
     record_index_entries(index, [("hash1", "skey1", "2024/a.jpg"), ("hash2", None, "b.jpg")])

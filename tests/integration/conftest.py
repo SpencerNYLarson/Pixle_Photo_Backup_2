@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -10,6 +10,8 @@ from pixle_backup.clock import FrozenClock
 from pixle_backup.config import Config, ReservePolicy, RetryPolicy
 from pixle_backup.core.wait import WaitPolicy
 from pixle_backup.device.sim import SimDevice
+from pixle_backup.pipeline.finalize import FinalizeOutcome, finalize_batch
+from pixle_backup.pipeline.push import PushOutcome, push_batch
 
 T0 = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
 
@@ -21,6 +23,36 @@ class PushEnv:
     state_dir: Path
     workspace: Path
     clock: FrozenClock
+
+
+def write_file(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def run_push(env: PushEnv, *, dry_run: bool = False) -> PushOutcome:
+    return push_batch(
+        env.config,
+        env.device,
+        clock=env.clock,
+        state_dir=env.state_dir,
+        workspace=env.workspace,
+        dry_run=dry_run,
+    )
+
+
+def run_finalize(env: PushEnv, *, dry_run: bool = False) -> FinalizeOutcome:
+    return finalize_batch(
+        env.config,
+        env.device,
+        clock=env.clock,
+        state_dir=env.state_dir,
+        dry_run=dry_run,
+    )
+
+
+def advance_past_wait(env: PushEnv) -> None:
+    env.clock.advance(timedelta(minutes=11))
 
 
 @pytest.fixture

@@ -1,0 +1,230 @@
+import hashlib
+import shutil
+
+import pytest
+
+from pixle_backup.core.dedup import sha256_file
+from pixle_backup.core.errors import (
+    PathGuardError,
+    PreflightError,
+    StateError,
+    WaitNotElapsedError,
+)
+from pixle_backup.core.manifest import (
+    BATCHES_FILENAME,
+    INDEX_FILENAME,
+    begin_finalize,
+    load_batches,
+    load_index,
+    save_batches,
+)
+from pixle_backup.core.models import BatchStatus
+from pixle_backup.device.base import DeviceState
+
+from .conftest import PushEnv, advance_past_wait, run_finalize, run_push, write_file
+
+STAGING = "/sdcard/DCIM/PixleBackup"
+
+
+def test_resume_refuses_before_ready_at_with_zero_mutations(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    state_path = env.state_dir / BATCHES_FILENAME
+    before = state_path.read_bytes()
+    with pytest.raises(WaitNotElapsedError):
+        run_finalize(env)
+    assert state_path.read_bytes() == before
+    assert (env.config.source_path / "a.jpg").exists()
+    assert not env.config.destination_path.exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+
+
+def test_resume_happy_path_copies_verifies_deletes_and_completes(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "2024" / "IMG_1.jpg", b"one")
+    write_file(env.config.source_path / "top.txt", b"two")
+    run_push(env)
+    advance_past_wait(env)
+    outcome = run_finalize(env)
+    assert outcome.performed
+    assert outcome.verified_count == 2
+    assert outcome.deleted_count == 2
+    assert outcome.failures == []
+    destination = env.config.destination_path
+    assert (destination / "2024" / "IMG_1.jpg").read_bytes() == b"one"
+    assert (destination / "top.txt").read_bytes() == b"two"
+    assert sha256_file(destination / "2024/IMG_1.jpg") == hashlib.sha256(b"one").hexdigest()
+    assert sha256_file(destination / "top.txt") == hashlib.sha256(b"two").hexdigest()
+    assert [path for path in env.config.source_path.rglob("*") if path.is_file()] == []
+    assert env.device.list_files(env.device.serial, STAGING) == []
+    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    assert state.current_batch is None
+    batch = state.batch(outcome.batch_id)
+    assert batch.status is BatchStatus.COMPLETE
+    assert state.statistics.total_files_backed_up == 2
+    assert state.statistics.total_bytes_backed_up == 6
+    assert state.statistics.total_batches_completed == 1
+    index = load_index(env.state_dir / INDEX_FILENAME)
+    assert index.by_sha256[batch.files[0].sha256] == batch.files[0].rel_path
+
+
+def test_missing_wait_metadata_is_a_hard_stop(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    state_path = env.state_dir / BATCHES_FILENAME
+    state = load_batches(state_path)
+    batch = state.batch(state.current_batch)
+    batch.push_completed_at = None
+    batch.ready_at = None
+    save_batches(state, state_path)
+    before = state_path.read_bytes()
+    with pytest.raises(StateError):
+        run_finalize(env)
+    assert state_path.read_bytes() == before
+    assert (env.config.source_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+
+
+def test_offline_device_blocks_all_deletion(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    state_path = env.state_dir / BATCHES_FILENAME
+    before = state_path.read_bytes()
+    env.device.device_state = DeviceState.OFFLINE
+    with pytest.raises(PreflightError):
+        run_finalize(env)
+    assert state_path.read_bytes() == before
+    assert (env.config.source_path / "a.jpg").exists()
+    staging = env.device.root / "sdcard/DCIM/PixleBackup"
+    assert [path.name for path in staging.iterdir()] == ["a.jpg"]
+
+
+def test_mixed_batch_deletes_only_verified_files(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    write_file(env.config.source_path / "b.jpg", b"two")
+    run_push(env)
+    advance_past_wait(env)
+    (env.config.source_path / "b.jpg").unlink()
+    outcome = run_finalize(env)
+    assert outcome.verified_count == 1
+    assert len(outcome.failures) == 1
+    assert outcome.failures[0].startswith("b.jpg: source file missing")
+    assert not (env.config.source_path / "a.jpg").exists()
+    assert (env.config.destination_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["b.jpg"]
+    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    assert state.batch(state.current_batch).status is BatchStatus.FINALIZING
+
+
+def test_remote_delete_failure_keeps_local_file_and_retries(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    env.device.faults.fail_next_remove = True
+    outcome = run_finalize(env)
+    assert outcome.verified_count == 1
+    assert len(outcome.failures) == 1
+    assert "remote delete failed" in outcome.failures[0]
+    assert (env.config.source_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    assert state.batch(state.current_batch).status is BatchStatus.FINALIZING
+    retry = run_finalize(env)
+    assert retry.failures == []
+    assert retry.deleted_count == 1
+    assert not (env.config.source_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == []
+    final_state = load_batches(env.state_dir / BATCHES_FILENAME)
+    assert final_state.current_batch is None
+
+
+def test_crash_between_deletes_reconciles_on_rerun(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    write_file(env.config.source_path / "b.jpg", b"two")
+    run_push(env)
+    advance_past_wait(env)
+    state_path = env.state_dir / BATCHES_FILENAME
+    state = load_batches(state_path)
+    batch = state.batch(state.current_batch)
+    begin_finalize(batch)
+    destination = env.config.destination_path
+    destination.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(env.config.source_path / "a.jpg", destination / "a.jpg")
+    batch.mark_verified("a.jpg")
+    batch.mark_remote_deleted("a.jpg")
+    env.device.remove(env.device.serial, f"{STAGING}/a.jpg")
+    save_batches(state, state_path)
+    outcome = run_finalize(env)
+    assert outcome.verified_count == 1
+    assert outcome.deleted_count == 2
+    assert not (env.config.source_path / "a.jpg").exists()
+    assert not (env.config.source_path / "b.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == []
+    assert (destination / "a.jpg").read_bytes() == b"one"
+    assert (destination / "b.jpg").read_bytes() == b"two"
+
+
+def test_duplicate_rerun_is_a_noop(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    run_finalize(env)
+    state_path = env.state_dir / BATCHES_FILENAME
+    index_path = env.state_dir / INDEX_FILENAME
+    state_before = state_path.read_bytes()
+    index_before = index_path.read_bytes()
+    outcome = run_finalize(env)
+    assert not outcome.performed
+    assert outcome.failures == []
+    assert state_path.read_bytes() == state_before
+    assert index_path.read_bytes() == index_before
+    assert env.device.list_files(env.device.serial, STAGING) == []
+
+
+def test_resume_without_a_batch_is_a_noop(push_env: PushEnv) -> None:
+    outcome = run_finalize(push_env)
+    assert not outcome.performed
+    assert outcome.batch_id is None
+
+
+def test_duplicates_are_moved_to_duplicates_folder(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"dup")
+    run_push(env)
+    advance_past_wait(env)
+    write_file(env.config.destination_path / "a.jpg", b"dup")
+    outcome = run_finalize(env)
+    assert outcome.duplicates_moved == 1
+    assert not (env.config.source_path / "a.jpg").exists()
+    moved = env.config.source_path.parent / "duplicates" / "a.jpg"
+    assert moved.read_bytes() == b"dup"
+    assert env.device.list_files(env.device.serial, STAGING) == []
+    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    assert state.current_batch is None
+
+
+@pytest.mark.parametrize("bad_rel", ["../escape.jpg", "*.jpg", "/abs.jpg"])
+def test_unsafe_manifest_paths_are_a_hard_stop(push_env: PushEnv, bad_rel: str) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    state_path = env.state_dir / BATCHES_FILENAME
+    state = load_batches(state_path)
+    batch = state.batch(state.current_batch)
+    batch.files[0].rel_path = bad_rel
+    save_batches(state, state_path)
+    with pytest.raises(PathGuardError):
+        run_finalize(env)
+    assert (env.config.source_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+    assert not env.config.destination_path.exists()

@@ -46,6 +46,7 @@ class BatchFile:
     sha256: str
     pushed: bool = False
     destination_verified: bool = False
+    duplicate: bool = False
     remote_deleted: bool = False
     local_deleted: bool = False
     error: str | None = None
@@ -85,18 +86,21 @@ class Batch:
         if not entry.pushed:
             raise StateError(f"cannot verify unpushed file: {rel_path!r}")
         entry.destination_verified = True
+        entry.error = None
 
     def mark_remote_deleted(self, rel_path: str) -> None:
         entry = self.file(rel_path)
         if not entry.destination_verified:
             raise StateError(f"refusing remote delete of unverified file: {rel_path!r}")
         entry.remote_deleted = True
+        entry.error = None
 
     def mark_local_deleted(self, rel_path: str) -> None:
         entry = self.file(rel_path)
         if not entry.remote_deleted:
             raise StateError(f"refusing local delete before remote delete: {rel_path!r}")
         entry.local_deleted = True
+        entry.error = None
 
     def mark_error(self, rel_path: str, message: str) -> None:
         self.file(rel_path).error = message
@@ -139,6 +143,7 @@ def batch_file_to_dict(entry: BatchFile) -> dict[str, Any]:
         "sha256": entry.sha256,
         "pushed": entry.pushed,
         "destination_verified": entry.destination_verified,
+        "duplicate": entry.duplicate,
         "remote_deleted": entry.remote_deleted,
         "local_deleted": entry.local_deleted,
         "error": entry.error,
@@ -152,6 +157,7 @@ def batch_file_from_dict(raw: dict[str, Any]) -> BatchFile:
         sha256=str(raw["sha256"]),
         pushed=bool(raw.get("pushed", False)),
         destination_verified=bool(raw.get("destination_verified", False)),
+        duplicate=bool(raw.get("duplicate", False)),
         remote_deleted=bool(raw.get("remote_deleted", False)),
         local_deleted=bool(raw.get("local_deleted", False)),
         error=raw.get("error"),

@@ -28,9 +28,27 @@ The staging folder is **not** `.nomedia`-marked (deliberate v1 change): Google
 Photos normally skips `.nomedia` folders, and since the upload cannot be
 machine-verified, hiding the folder risks deleting originals with no cloud copy.
 
-**Resume:** wait gate -> device sanity -> presence check -> copy + verify local
-source to PC destination -> delete verified files (remote, then local) -> record
-per-file results -> complete. *(filled in M6)*
+**Resume** (implemented):
+
+1. No open batch: no-op. Wait not elapsed: `WaitNotElapsedError` (exit 4) with
+   zero mutations and a byte-identical state file. Missing `ready_at`: hard
+   stop (exit 7) before any device use.
+2. Preflight + device sanity: an offline device means exit 5 and nothing
+   deleted.
+3. Presence check: files no longer on the device (and not already
+   remote-deleted) keep their local copies and are reported as warnings; the
+   rest continue.
+4. Copy + verify: source -> destination with SHA-256. A destination file with
+   identical content is a duplicate (no copy, `duplicate` flag set); a file
+   already `destination_verified` skips the copy. Copy/verify failures keep
+   the batch `finalizing` for a retry.
+5. Cleanup per verified file: remote delete first, then local delete —
+   duplicates are moved to `<source-parent>/duplicates/` instead of deleted.
+   Flags are saved after every file, so a crash between the two deletes
+   reconciles on re-run.
+6. Device prune, then complete: statistics fold in verified files; the batch
+   only completes when no per-file failure is pending (otherwise the next
+   resume retries).
 
 ## Device space model
 
@@ -132,6 +150,7 @@ directory. Unknown keys are ignored.
           "sha256": "<hex>",
           "pushed": true,
           "destination_verified": true,
+          "duplicate": false,
           "remote_deleted": false,
           "local_deleted": false,
           "error": null
@@ -159,7 +178,8 @@ Rules:
 - Batch status is linear: `pushing → pushed → finalizing → complete`; any other
   transition raises.
 - Per-file flag order is enforced: `pushed` before `destination_verified` before
-  `remote_deleted` before `local_deleted`.
+  `remote_deleted` before `local_deleted`. `duplicate` is set at verification
+  time and routes the local copy to `duplicates/` instead of deletion.
 - Statistics count only `destination_verified` files; re-runs must not
   double-count (a batch folds into statistics exactly once, at completion).
 
