@@ -1,33 +1,31 @@
-# Development & Test Scripts
-add_debug.py
-remove_debug.py
-debug_status_update.py
-fix_manifest.py
-fix_paths.py
-check_wait_status.py
-test_auto_elevation.py
-test_manifest_enhancements.py
-test_path_match.py
-test_scheduler.py
-test_wait_period.py
-verify_manifest_enhancements.py
-
-# Test Data
-Test Image Transfers/
-
-# Python & Virtual Environment
-.pixel_venv/
+# Python & Virtual Environments
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
 *.egg-info/
-.Python
+.venv/
+.pixel_venv/
+.pytest_cache/
+.ruff_cache/
+
+# Build artifacts
 build/
 dist/
-*.egg
-.eggs/
+release/
+dist_old/
+installer/output/
 
-# IDE & Editor
+# Runtime state & local config
+state/
+config/pixle.config.json
+config/pixle.config.json.bak
+logs/
+*.log
+
+# Environment
+.env
+.env.local
+
+# IDE & editors
 .vscode/
 .idea/
 *.swp
@@ -35,22 +33,5 @@ dist/
 *~
 .DS_Store
 
-# Runtime Data (should not be committed)
-state/batches.json
-state/index.json
-state/*.log
-state/*.cmd
-logs/
-*.log
-
-# Config (user-specific)
-config/pixle.config.json
-
-# PyInstaller build artifacts
-dist/
-build/
-*.spec
-
-# Environment
-.env
-.env.local
+# aide session tooling
+.aide/
