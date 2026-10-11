@@ -25,10 +25,14 @@ class PixleError(Exception):
     exit_code: ClassVar[ExitCode]
 
 
-class ConfigError(PixleError):
-    """Configuration missing, malformed, or unsafe."""
+class PreflightError(PixleError):
+    """A preflight check failed (environment not ready)."""
 
     exit_code = ExitCode.PREFLIGHT_FAILED
+
+
+class ConfigError(PreflightError):
+    """Configuration missing, malformed, or unsafe."""
 
 
 class StateError(PixleError):

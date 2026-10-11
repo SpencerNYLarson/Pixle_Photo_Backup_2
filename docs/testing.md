@@ -32,8 +32,32 @@ Emulator and Windows-only tests are off by default.
 
 ## Fake adb protocol
 
-State file format, supported invocations, exit-code/timing scripting —
-*(filled in M4)*
+`tools/fake_adb/fake_adb` (POSIX shim) / `fake_adb.cmd` (Windows shim) wrap
+`fake_adb.py`; a real directory backs the fake device, so pushed bytes and tar
+extraction are genuine. Point `FAKE_ADB_STATE` at a per-test JSON state file.
+
+State file schema:
+
+| Field | Meaning |
+|---|---|
+| `serial` | the one device the fake plays |
+| `state` | `device` / `offline` / `unauthorized` / other (reported by `get-state`, gates every op) |
+| `attached` | `false` makes every op fail with "device not found"; `devices` lists nothing |
+| `free_bytes` | reported by `df -k` (rounded down to KiB) |
+| `device_root` | directory that stands in for `/` |
+| `capabilities` | `{command: bool}` for `command -v` probes |
+| `fail_next` | `{key: count}` one-shot failures for retry tests |
+| `delay_ms` | `{key: milliseconds}` per-call latency (for timeout tests) |
+| `calls` | every invocation appended as `{key, argv}` (for argv assertions) |
+
+Supported invocations: `devices`, `-s S get-state`, `-s S wait-for-device`,
+`-s S push LOCAL REMOTE`, `-s S shell` with `mkdir -p`, `df -k`, `find -type f`,
+`find -mindepth 1 -type d -empty -delete`, `rm -f`, `command -v X`,
+`cd D && tar -xzf A`, and `true`. `pull` is deliberately rejected: the v2
+device contract has no pull.
+
+Operation keys used by `fail_next`/`delay_ms`/`calls`: `devices`, `state`,
+`wait`, `push`, `mkdir`, `df`, `find`, `prune`, `rm`, `capability`, `noop`.
 
 ## Emulator setup
 

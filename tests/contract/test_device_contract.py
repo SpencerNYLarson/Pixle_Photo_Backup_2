@@ -88,8 +88,8 @@ def test_mkdir_creates_and_is_idempotent(harness: Harness) -> None:
 
 
 def test_free_bytes_reports_device_space(harness: Harness) -> None:
-    harness.set_free_bytes(12345)
-    assert harness.device.free_bytes(harness.serial, "/sdcard") == 12345
+    harness.set_free_bytes(12 * 1024 * 1024)
+    assert harness.device.free_bytes(harness.serial, "/sdcard") == 12 * 1024 * 1024
 
 
 def test_push_returns_remote_path_and_transfers_bytes(harness: Harness, tmp_path: Path) -> None:

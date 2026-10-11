@@ -284,7 +284,7 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
 - [x] **3. Device port + SimDevice + contract suite.**
       → contract suite green vs sim; one test per interface method + each
       `DeviceError` + fault knobs.
-- [ ] **4. AdbDevice + fake adb.**
+- [x] **4. AdbDevice + fake adb.**
       → adapter tests green (argv table incl. spaces/quotes/unicode, `df`/`find`
       fixtures, retry/backoff via injected sleep); contract suite green vs fake adb.
 - [ ] **5. Push pipeline vs sim.**
