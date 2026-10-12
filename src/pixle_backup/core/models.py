@@ -17,13 +17,15 @@ class BatchStatus(StrEnum):
     PUSHED = "pushed"
     FINALIZING = "finalizing"
     COMPLETE = "complete"
+    ABANDONED = "abandoned"
 
 
 _ALLOWED_TRANSITIONS: dict[BatchStatus, frozenset[BatchStatus]] = {
-    BatchStatus.PUSHING: frozenset({BatchStatus.PUSHED}),
-    BatchStatus.PUSHED: frozenset({BatchStatus.FINALIZING}),
-    BatchStatus.FINALIZING: frozenset({BatchStatus.COMPLETE}),
+    BatchStatus.PUSHING: frozenset({BatchStatus.PUSHED, BatchStatus.ABANDONED}),
+    BatchStatus.PUSHED: frozenset({BatchStatus.FINALIZING, BatchStatus.ABANDONED}),
+    BatchStatus.FINALIZING: frozenset({BatchStatus.COMPLETE, BatchStatus.ABANDONED}),
     BatchStatus.COMPLETE: frozenset(),
+    BatchStatus.ABANDONED: frozenset(),
 }
 
 

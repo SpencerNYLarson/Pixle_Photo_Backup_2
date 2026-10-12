@@ -28,8 +28,13 @@ from pixle_backup.core.manifest import (
     save_batches,
     start_batch,
 )
-from pixle_backup.core.models import Batch, BatchFile, BatchStatus, DestinationIndex
-from pixle_backup.core.pathguard import is_safe_rel_path, normalize_rel_path, resolve_under
+from pixle_backup.core.models import Batch, BatchesState, BatchFile, BatchStatus, DestinationIndex
+from pixle_backup.core.pathguard import (
+    is_safe_rel_path,
+    normalize_rel_path,
+    resolve_under,
+    resolve_under_fuzzy,
+)
 from pixle_backup.device.base import Device, DeviceError
 from pixle_backup.pipeline.preflight import run_preflight, select_device
 
@@ -66,6 +71,7 @@ class PushOutcome:
     no_space_skipped: int
     ready_at: datetime | None
     archive_name: str | None
+    retried: bool = False
 
 
 def compute_reserve(free_bytes: int, policy: ReservePolicy) -> int:
@@ -169,13 +175,32 @@ def push_batch(
     workspace = Path(workspace)
     state_path = state_dir / BATCHES_FILENAME
     state = load_batches(state_path)
+    stale: Batch | None = None
     if state.current_batch is not None:
-        raise StateError(f"a batch is already in progress: {state.current_batch}; run resume first")
+        current = state.batch(state.current_batch)
+        if current.status is not BatchStatus.PUSHING:
+            raise StateError(
+                f"a batch is already in progress: {state.current_batch}; run resume first"
+            )
+        stale = current
 
     report = run_preflight(config, device)
     if report.failures:
         raise PreflightError("; ".join(report.failures))
     serial = select_device(device, config).serial
+
+    if stale is not None:
+        return _retry_push(
+            config,
+            device,
+            clock=clock,
+            state=state,
+            state_path=state_path,
+            batch=stale,
+            serial=serial,
+            workspace=workspace,
+            dry_run=dry_run,
+        )
 
     destination_hashes = directory_hash_set(config.destination_path)
     index = load_index(state_dir / INDEX_FILENAME)
@@ -186,6 +211,7 @@ def push_batch(
             free_bytes = device.free_bytes(serial, posixpath.dirname(config.android_path))
     else:
         device.mkdir(serial, config.android_path)
+        _remove_stale_archives(device, serial, config.android_path)
         free_bytes = device.free_bytes(serial, config.android_path)
     plan = build_plan(
         config.source_path,
@@ -276,3 +302,100 @@ def push_batch(
         archive_name=archive_name,
         **counts,
     )
+
+
+def _retry_push(
+    config: Config,
+    device: Device,
+    *,
+    clock: Clock,
+    state: BatchesState,
+    state_path: Path,
+    batch: Batch,
+    serial: str,
+    workspace: Path,
+    dry_run: bool,
+) -> PushOutcome:
+    """Re-run the transfer for a batch that failed while pushing.
+
+    The archive is rebuilt from the batch's recorded files; a source file that
+    is gone refuses the retry (``resume --abandon`` drops the batch instead).
+    Entry hashes are refreshed so the batch always describes exactly what was
+    pushed.
+    """
+    plan = Plan()
+    for entry in batch.files:
+        source = resolve_under_fuzzy(config.source_path, entry.rel_path)
+        if not source.is_file():
+            raise StateError(
+                f"cannot retry push: source file missing: {entry.rel_path!r}; "
+                "run 'pixle-backup resume --abandon' to drop the batch"
+            )
+        size = source.stat().st_size
+        plan.selected.append(PlanFile(entry.rel_path, source, size, sha256_file(source)))
+    counts = {
+        "selected_count": len(plan.selected),
+        "selected_bytes": plan.total_bytes,
+        "dedup_skipped": 0,
+        "no_space_skipped": 0,
+    }
+    if dry_run:
+        return PushOutcome(
+            performed=False,
+            batch_id=batch.batch_id,
+            ready_at=batch.ready_at,
+            archive_name=batch.archive_name,
+            retried=True,
+            **counts,
+        )
+    for item in plan.selected:
+        entry = batch.file(item.rel_path)
+        entry.size_bytes = item.size_bytes
+        entry.sha256 = item.sha256 or ""
+    workspace.mkdir(parents=True, exist_ok=True)
+    archive_path = workspace / batch.archive_name
+    create_archive(plan, archive_path)
+    try:
+        device.mkdir(serial, config.android_path)
+        device.push(serial, archive_path, config.android_path)
+        device.extract_archive(serial, config.android_path, batch.archive_name)
+        present = set(device.list_files(serial, config.android_path))
+        missing = [entry.rel_path for entry in batch.files if entry.rel_path not in present]
+        if missing:
+            raise StateError(
+                f"extraction verification failed; {len(missing)} file(s) missing on device, "
+                f"first: {missing[0]!r}"
+            )
+        try:
+            device.remove(serial, f"{config.android_path.rstrip('/')}/{batch.archive_name}")
+        except DeviceError:
+            pass
+        for entry in batch.files:
+            batch.mark_pushed(entry.rel_path)
+        record_push_completed(batch, clock.now(), config.wait)
+        save_batches(state, state_path)
+    finally:
+        archive_path.unlink(missing_ok=True)
+    return PushOutcome(
+        performed=True,
+        batch_id=batch.batch_id,
+        ready_at=batch.ready_at,
+        archive_name=batch.archive_name,
+        retried=True,
+        **counts,
+    )
+
+
+def _remove_stale_archives(device: Device, serial: str, android_path: str) -> None:
+    """Drop leftover batch archives from failed or abandoned pushes."""
+    try:
+        entries = device.list_files(serial, android_path)
+    except DeviceError:
+        return
+    for name in entries:
+        if "/" in name or not name.startswith("pixle_batch_") or not name.endswith(".tar.gz"):
+            continue
+        try:
+            device.remove(serial, f"{android_path.rstrip('/')}/{name}")
+        except DeviceError:
+            pass

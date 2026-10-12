@@ -69,7 +69,7 @@ def test_cli_full_cycle(cli_env: dict) -> None:
 
     status = run_cli(["status"], env, T0)
     assert status.returncode == 0, status.stdout + status.stderr
-    assert "batch" in status.stdout
+    assert "no batch in progress" not in status.stdout
 
     before = state_path.read_bytes()
     early = run_cli(["resume"], env, T0)
@@ -100,6 +100,25 @@ def test_cli_resume_skip_wait(cli_env: dict) -> None:
     resume = run_cli(["resume", "--skip-wait"], env, T0)
     assert resume.returncode == 0, resume.stdout + resume.stderr
     assert (tmp_path / "destination" / "a.jpg").read_bytes() == b"one"
+
+
+def test_cli_abandon_drops_the_batch(cli_env: dict) -> None:
+    env = cli_env["env"]
+    tmp_path = cli_env["tmp_path"]
+    source = cli_env["source"]
+    assert run_cli(["push"], env, T0).returncode == 0
+    abandon = run_cli(["resume", "--abandon"], env, T0)
+    assert abandon.returncode == 0, abandon.stdout + abandon.stderr
+    assert "abandoned batch" in abandon.stdout
+    assert (source / "a.jpg").exists()
+    assert not (tmp_path / "destination").exists()
+    nothing = run_cli(["resume", "--abandon"], env, T0)
+    assert nothing.returncode == 0
+    assert "nothing to abandon" in nothing.stdout
+    again = run_cli(["push"], env, T0 + timedelta(minutes=1))
+    assert again.returncode == 0, again.stdout + again.stderr
+    status = run_cli(["status"], env, T0 + timedelta(minutes=1))
+    assert "no batch in progress" not in status.stdout
 
 
 def test_cli_unknown_device_mode_is_a_preflight_error(cli_env: dict) -> None:

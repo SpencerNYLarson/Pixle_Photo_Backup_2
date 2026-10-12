@@ -13,6 +13,7 @@ from pixle_backup.core.errors import (
 from pixle_backup.core.manifest import (
     BATCHES_FILENAME,
     INDEX_FILENAME,
+    abandon_batch,
     begin_finalize,
     load_batches,
     load_index,
@@ -252,6 +253,48 @@ def test_remote_delete_failure_keeps_local_file_and_retries(push_env: PushEnv) -
     assert env.device.list_files(env.device.serial, STAGING) == []
     final_state = load_batches(env.state_dir / BATCHES_FILENAME)
     assert final_state.current_batch is None
+
+
+def test_device_file_absent_at_resume_reconciles_and_completes(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    env.device.faults.fail_next_remove = True
+    first = run_finalize(env)
+    assert "remote delete failed" in first.failures[0]
+    env.device.remove(env.device.serial, f"{STAGING}/a.jpg")
+    outcome = run_finalize(env)
+    assert outcome.failures == []
+    assert outcome.deleted_count == 1
+    assert not (env.config.source_path / "a.jpg").exists()
+    assert (env.config.destination_path / "a.jpg").read_bytes() == b"one"
+    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    assert state.current_batch is None
+
+
+def test_abandon_drops_a_stuck_batch_without_deleting(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    write_file(env.config.source_path / "b.jpg", b"two")
+    run_push(env)
+    advance_past_wait(env)
+    (env.config.source_path / "b.jpg").unlink()
+    outcome = run_finalize(env)
+    assert len(outcome.failures) == 1
+    state_path = env.state_dir / BATCHES_FILENAME
+    state = load_batches(state_path)
+    assert state.current_batch is not None
+    abandon_batch(state, state.current_batch)
+    save_batches(state, state_path)
+    state = load_batches(state_path)
+    assert state.current_batch is None
+    assert state.batch(outcome.batch_id).status is BatchStatus.ABANDONED
+    assert state.statistics.total_files_backed_up == 1
+    assert (env.config.destination_path / "a.jpg").exists()
+    assert (env.device.root / "sdcard/DCIM/PixleBackup" / "b.jpg").exists()
+    follow = run_push(env)
+    assert follow.performed is False
 
 
 def test_crash_between_deletes_reconciles_on_rerun(push_env: PushEnv) -> None:

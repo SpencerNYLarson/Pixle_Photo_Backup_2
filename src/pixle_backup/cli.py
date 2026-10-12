@@ -14,7 +14,7 @@ from pixle_backup import __version__
 from pixle_backup.clock import Clock, FrozenClock, SystemClock
 from pixle_backup.config import Config, load_config
 from pixle_backup.core.errors import ConfigError, ExitCode, PixleError, WaitNotElapsedError
-from pixle_backup.core.manifest import BATCHES_FILENAME, load_batches
+from pixle_backup.core.manifest import BATCHES_FILENAME, abandon_batch, load_batches, save_batches
 from pixle_backup.device.adb import AdbDevice, resolve_adb_path
 from pixle_backup.device.base import Device, DeviceError
 from pixle_backup.device.sim import DEFAULT_SERIAL, SimDevice
@@ -95,6 +95,12 @@ def cmd_push(args: argparse.Namespace) -> int:
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
     if args.dry_run:
+        if outcome.retried:
+            print_safe(
+                f"dry-run: would retry push of batch {outcome.batch_id} "
+                f"({outcome.selected_count} file(s), {outcome.selected_bytes} bytes)"
+            )
+            return int(ExitCode.SUCCESS)
         print_safe(
             f"dry-run: would push {outcome.selected_count} file(s), "
             f"{outcome.selected_bytes} bytes"
@@ -107,10 +113,16 @@ def cmd_push(args: argparse.Namespace) -> int:
     if not outcome.performed:
         print_safe("nothing to push (no new files)")
         return int(ExitCode.SUCCESS)
-    print_safe(
-        f"pushed batch {outcome.batch_id}: {outcome.selected_count} file(s), "
-        f"{outcome.selected_bytes} bytes"
-    )
+    if outcome.retried:
+        print_safe(
+            f"retried push of batch {outcome.batch_id}: {outcome.selected_count} file(s), "
+            f"{outcome.selected_bytes} bytes"
+        )
+    else:
+        print_safe(
+            f"pushed batch {outcome.batch_id}: {outcome.selected_count} file(s), "
+            f"{outcome.selected_bytes} bytes"
+        )
     if outcome.dedup_skipped:
         print_safe(f"dedup: {outcome.dedup_skipped} file(s) already backed up")
     if outcome.no_space_skipped:
@@ -159,6 +171,8 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_resume(args: argparse.Namespace) -> int:
+    if args.abandon:
+        return _cmd_abandon()
     config = load_config(args.config)
     try:
         outcome = finalize_batch(
@@ -192,6 +206,24 @@ def cmd_resume(args: argparse.Namespace) -> int:
         print_safe(f"FAIL: {message}")
     if outcome.failures:
         return int(ExitCode.VERIFICATION_FAILED)
+    try:
+        build_scheduler().cancel()
+    except PixleError:
+        pass
+    return int(ExitCode.SUCCESS)
+
+
+def _cmd_abandon() -> int:
+    state_path = state_dir() / BATCHES_FILENAME
+    state = load_batches(state_path)
+    if state.current_batch is None:
+        print_safe("nothing to abandon")
+        return int(ExitCode.SUCCESS)
+    batch_id = state.current_batch
+    abandon_batch(state, batch_id)
+    save_batches(state, state_path)
+    print_safe(f"abandoned batch {batch_id}; nothing was deleted")
+    print_safe("device staging files stay on the phone; the next push cleans up archives")
     try:
         build_scheduler().cancel()
     except PixleError:
@@ -244,7 +276,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.set_defaults(handler=cmd_status)
 
     sub = subcommands.add_parser("resume", help="copy, verify, and clean up after the wait")
-    sub.add_argument("--dry-run", action="store_true", help="report pending work only")
+    mode = sub.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="report pending work only")
+    mode.add_argument(
+        "--abandon",
+        action="store_true",
+        help="drop the current batch without deleting anything",
+    )
     sub.add_argument(
         "--skip-wait",
         action="store_true",

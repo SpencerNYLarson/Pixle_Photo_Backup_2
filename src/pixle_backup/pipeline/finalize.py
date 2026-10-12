@@ -9,11 +9,14 @@ Resume is idempotent and reconciles from real state:
   changed since the push is never deleted (the batch artifact is not the file
   on disk anymore).
 - A file already ``remote_deleted`` skips the device delete.
+- A device file absent at resume is reconciled as remotely deleted (a crash
+  after ``rm``, a timed-out ``rm`` that executed, or a manual delete), not
+  treated as an error.
 - Per-file flags are saved after every file, so a crash between the remote and
   local delete is reconciled by a re-run.
 - Per-file failures (copy/verify/delete) leave the batch ``finalizing`` and are
-  retried by the next resume; a file missing from the device at resume keeps
-  its local copy and is reported as a warning (non-blocking).
+  retried by the next resume; ``resume --abandon`` drops a batch that cannot be
+  completed without deleting anything.
 """
 
 from __future__ import annotations
@@ -172,11 +175,11 @@ def finalize_batch(
                     save_batches(state, state_path)
                     continue
         if entry.rel_path in absent:
-            warnings.append(
-                f"{entry.rel_path}: not present on device at resume; local copy kept"
-            )
-            continue
-        if not entry.remote_deleted:
+            # The device copy is gone (crash after rm, a timed-out rm that
+            # actually executed, or a manual delete): reconcile as deleted.
+            batch.mark_remote_deleted(entry.rel_path)
+            save_batches(state, state_path)
+        elif not entry.remote_deleted:
             try:
                 device.remove(serial, _remote_path(config, entry.rel_path))
                 batch.mark_remote_deleted(entry.rel_path)

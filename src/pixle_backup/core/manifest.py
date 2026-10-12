@@ -100,6 +100,23 @@ def complete_batch(state: BatchesState, batch: Batch) -> None:
     state.statistics.total_batches_completed += 1
 
 
+def abandon_batch(state: BatchesState, batch_id: str) -> None:
+    """Drop a stuck batch from state without touching any file.
+
+    Verified files still fold into lifetime statistics (their destination
+    copies exist); the batch does not count as completed. Device staging files
+    and the archive stay on the phone: the next push overwrites shared paths
+    and removes stale archives.
+    """
+    batch = state.batch(batch_id)
+    batch.advance(BatchStatus.ABANDONED)
+    if state.current_batch == batch.batch_id:
+        state.current_batch = None
+    verified = [entry for entry in batch.files if entry.destination_verified]
+    state.statistics.total_files_backed_up += len(verified)
+    state.statistics.total_bytes_backed_up += sum(entry.size_bytes for entry in verified)
+
+
 def record_dedup(state: BatchesState, files: int, bytes_saved: int) -> None:
     state.statistics.total_files_deduplicated += files
     state.statistics.total_bytes_saved_by_dedup += bytes_saved

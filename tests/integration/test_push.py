@@ -114,7 +114,7 @@ def test_smallest_files_are_selected_first_within_capacity(push_env: PushEnv) ->
     assert env.device.list_files(env.device.serial, STAGING) == ["medium.bin", "small.bin"]
 
 
-def test_extract_failure_leaves_recoverable_pushing_state(push_env: PushEnv) -> None:
+def test_extract_failure_then_push_retries_and_recovers(push_env: PushEnv) -> None:
     env = push_env
     write(env.config.source_path / "photo.jpg", b"payload")
     env.device.faults.fail_next_extract = True
@@ -126,5 +126,23 @@ def test_extract_failure_leaves_recoverable_pushing_state(push_env: PushEnv) -> 
     assert batch.ready_at is None
     assert list(env.workspace.iterdir()) == []
     assert env.device.list_files(env.device.serial, STAGING) == [batch.archive_name]
-    with pytest.raises(StateError):
+
+    retry = run_push(env)
+    assert retry.performed and retry.retried
+    assert retry.batch_id == batch.batch_id
+    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    batch = state.batch(state.current_batch)
+    assert batch.status is BatchStatus.PUSHED
+    assert batch.ready_at is not None
+    assert env.device.list_files(env.device.serial, STAGING) == ["photo.jpg"]
+
+
+def test_push_retry_refuses_when_a_source_is_missing(push_env: PushEnv) -> None:
+    env = push_env
+    write(env.config.source_path / "photo.jpg", b"payload")
+    env.device.faults.fail_next_extract = True
+    with pytest.raises(DeviceWriteError):
+        run_push(env)
+    (env.config.source_path / "photo.jpg").unlink()
+    with pytest.raises(StateError, match="abandon"):
         run_push(env)
