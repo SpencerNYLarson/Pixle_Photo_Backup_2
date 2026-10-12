@@ -51,13 +51,15 @@ State file schema:
 | `calls` | every invocation appended as `{key, argv}` (for argv assertions) |
 
 Supported invocations: `devices`, `-s S get-state`, `-s S wait-for-device`,
-`-s S push LOCAL REMOTE`, `-s S shell` with `mkdir -p`, `df -k`, `find -type f`,
-`find -mindepth 1 -type d -empty -delete`, `rm -f`, `command -v X`,
-`cd D && tar -xzf A`, and `true`. `pull` is deliberately rejected: the v2
-device contract has no pull.
+`-s S push LOCAL REMOTE`, `-s S shell` with `mkdir -p`, `df -k`,
+`find -type f` (file listing), `find -mindepth 1 -type d` (dir listing for
+prune), `rm -f`, `rmdir`, `test -d`, `command -v X`, `cd D && tar -xzf A`,
+and `true`. `pull` is deliberately rejected: the v2 device contract has no
+pull.
 
 Operation keys used by `fail_next`/`delay_ms`/`calls`: `devices`, `state`,
-`wait`, `push`, `mkdir`, `df`, `find`, `prune`, `rm`, `capability`, `noop`.
+`wait`, `push`, `mkdir`, `df`, `find`, `prune`, `rm`, `rmdir`, `test`,
+`capability`, `noop`.
 
 ## Emulator setup
 

@@ -1,4 +1,4 @@
-# Project Guidelines
+# Pixle Photo Backup — agent guidelines
 
 v2 rewrite of Pixle Photo Backup. Source of truth for the plan and milestones:
 `docs/plan.md`. Behavioral reference: `docs/design.md`. Test strategy:

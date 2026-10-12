@@ -272,7 +272,8 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
 
 - [x] **1. Reset & scaffold** — commit current deletions (v1 stays at `5f85b14`, tag
       optional); new tree; pyproject (`requires-python >=3.11`, ruff); pytest; drop
-      the broken `.pixel_venv`; rewrite `.github/copilot-instructions.md` for v2;
+      the broken `.pixel_venv`; rewrite the agent instructions for v2
+      (now `AGENTS.md`);
       create `docs/design.md` + `docs/testing.md` skeletons (owned here and updated
       per milestone).
       → fresh `.venv`, `pip install -e .`, `pixle-backup --version`, `ruff check`
