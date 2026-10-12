@@ -22,8 +22,9 @@ only; the PC destination copy (SHA-256 verified) is the verified backup.
   explicit flags/callbacks. No `input()` below the CLI layer.
 - One writer per state transition; state files are written atomically.
 
-Modules listed in the plan layout land incrementally per milestone; do not
-assume a module exists until its milestone has landed.
+The v2 tree is complete per `docs/plan.md` (milestones 1-10); keep new code
+inside the existing boundaries (`core/` pure, `device/` the only adb access,
+`pipeline/` orchestration, `cli.py` all user interaction).
 
 ## Hard safety rules (each has a named test in tests/integration/)
 
@@ -52,6 +53,9 @@ assume a module exists until its milestone has landed.
 - Setup: `python -m venv .venv && .venv/bin/pip install -e '.[dev]'`
 - Tests: `.venv/bin/python -m pytest` (tiers and env vars in
   `docs/testing.md`)
+- Emulator tier (real Android; needs `tools/emulator/setup_sdk.sh` once):
+  `PIXLE_EMULATOR=1 .venv/bin/python -m pytest tests/contract -q`
 - Lint: `.venv/bin/ruff check`
 - Run: `pixle-backup --version` or `.venv/bin/python -m pixle_backup`
+- UI (optional): `pip install -e '.[ui]'`, then `pixle-backup-ui`
 - Windows dev: `.venv\Scripts\pip install -e .[dev]`, then the same commands.
