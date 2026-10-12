@@ -10,10 +10,12 @@ dependencies = ["Pillow>=10"]
 dynamic = ["version"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.9"]
+dev = ["pytest>=8", "ruff>=0.9", "PyQt6>=6.5"]
+ui = ["PyQt6>=6.5"]
 
 [project.scripts]
 pixle-backup = "pixle_backup.cli:main"
+pixle-backup-ui = "pixle_backup.ui:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "pixle_backup.__version__"}

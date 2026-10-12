@@ -199,6 +199,8 @@ Rules:
 still run before any delete. Typed errors print as `error: <message>` and
 return the exit code of the underlying error (table above). Dev/test mode is
 driven entirely by the `PIXLE_*` environment contract (docs/testing.md).
+The PyQt6 UI (`pixle-backup-ui`, optional `ui` extra) is a thin shell over
+these same handlers — no pipeline, device, or subprocess access of its own.
 
 ## Device contract
 

@@ -304,7 +304,7 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
       run the acceptance script on the Windows PC (human), evidence recorded.
 - [x] **9. Emulator tier** (docker + KVM; SDK on /ssd).
       → contract suite green vs headless AVD.
-- [ ] **10. PyQt6 UI** — later, thin over the same pipeline.
+- [x] **10. PyQt6 UI** — later, thin over the same pipeline.
       → architecture test (no adb/subprocess imports in UI; calls CLI handlers) +
       offscreen import smoke.
 
