@@ -65,4 +65,35 @@ Docker + KVM route, AVD fixture spec — *(filled in M9)*
 
 ## Acceptance script (real Windows PC + Pixel)
 
-Numbered steps and evidence format — *(filled in M8)*
+The one step that cannot be machine-checked is the Google Photos upload.
+Everything else is scripted below. Record evidence: date, Windows version,
+`adb version`, device model, and command transcripts for steps 3-9.
+
+1. Setup: clone the repo, create a venv (`py -3.11 -m venv .venv`,
+   `.venv\Scripts\pip install -e .[dev]`), then fetch adb:
+   `.venv\Scripts\python tools\fetch_platform_tools\fetch.py` (or point
+   `adbPath`/`PIXLE_ADB` at an existing adb).
+2. Config: write `config\pixle.config.json` with disjoint `sourcePath` /
+   `destinationPath`, `androidPath`, and a short wait for testing:
+   `"waitTimePolicy": {"minWaitMinutes": 2, "minutesPerGB": 0}`.
+3. `pixle-backup preflight` → exit 0, "all checks passed" (phone connected,
+   USB debugging authorized).
+4. Put 3 files in the source folder, including one with a unicode/NFD name.
+   `pixle-backup push` → batch id and `ready_at` printed.
+   `pixle-backup status` → shows the batch.
+5. `pixle-backup resume` immediately → exit code 4; source files and phone
+   staging unchanged; `state\batches.json` byte-identical.
+6. After `ready_at`: `pixle-backup resume` → destination holds the files
+   (spot-check one with `certutil -hashfile <file> SHA256` against the
+   source), phone staging is empty, source files are gone.
+   `pixle-backup stats` → the batch is counted.
+7. Human check: open Google Photos and confirm the photos are in the cloud.
+8. `schtasks /Query /TN PixleBackup_AutoResume` after a push → task exists;
+   after a completed resume → task is gone.
+9. `pixle-backup resume` again → "nothing to resume", exit 0.
+
+Windows notes: the scheduled task runs in the current user's context (the PC
+must be logged in, or run `resume` manually); the task time is rounded up to
+the next whole minute so it can never fire before `ready_at`; if it ever fires
+early and resume refuses with exit 4, the refusal re-arms the task for
+`ready_at`.

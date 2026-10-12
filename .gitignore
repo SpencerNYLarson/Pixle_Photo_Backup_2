@@ -14,6 +14,9 @@ release/
 dist_old/
 installer/output/
 
+# Fetched binaries (tools/fetch_platform_tools)
+platform-tools/
+
 # Runtime state & local config
 state/
 config/pixle.config.json

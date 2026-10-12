@@ -13,7 +13,7 @@ from pathlib import Path
 from pixle_backup import __version__
 from pixle_backup.clock import Clock, FrozenClock, SystemClock
 from pixle_backup.config import Config, load_config
-from pixle_backup.core.errors import ConfigError, ExitCode, PixleError
+from pixle_backup.core.errors import ConfigError, ExitCode, PixleError, WaitNotElapsedError
 from pixle_backup.core.manifest import BATCHES_FILENAME, load_batches
 from pixle_backup.device.adb import AdbDevice, resolve_adb_path
 from pixle_backup.device.base import Device, DeviceError
@@ -22,6 +22,7 @@ from pixle_backup.paths import state_dir
 from pixle_backup.pipeline.finalize import finalize_batch
 from pixle_backup.pipeline.preflight import run_preflight
 from pixle_backup.pipeline.push import push_batch
+from pixle_backup.scheduler.base import Scheduler
 
 
 def build_device(config: Config) -> Device:
@@ -33,6 +34,16 @@ def build_device(config: Config) -> Device:
         raise ConfigError(f"unknown PIXLE_DEVICE mode: {mode!r}")
     adb_path = resolve_adb_path(config.adb_path)
     return AdbDevice(adb_path, retry=config.retry, timeouts=config.timeouts)
+
+
+def build_scheduler() -> Scheduler:
+    if os.name == "nt":
+        from pixle_backup.scheduler.windows import WindowsScheduler
+
+        return WindowsScheduler()
+    from pixle_backup.scheduler.manual import ManualScheduler
+
+    return ManualScheduler()
 
 
 def build_clock() -> Clock:
@@ -106,6 +117,12 @@ def cmd_push(args: argparse.Namespace) -> int:
         print_safe(f"not fitting this batch: {outcome.no_space_skipped} file(s)")
     assert outcome.ready_at is not None
     print_safe(f"ready for resume at: {outcome.ready_at.isoformat()}")
+    try:
+        build_scheduler().schedule_resume(outcome.ready_at)
+        if os.name == "nt":
+            print_safe("automatic resume scheduled (keep the PC logged in)")
+    except PixleError as exc:
+        print_safe(f"WARN: could not arm automatic resume: {exc}")
     print_safe("run: pixle-backup resume")
     return int(ExitCode.SUCCESS)
 
@@ -143,14 +160,18 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_resume(args: argparse.Namespace) -> int:
     config = load_config(args.config)
-    outcome = finalize_batch(
-        config,
-        build_device(config),
-        clock=build_clock(),
-        state_dir=state_dir(),
-        dry_run=args.dry_run,
-        skip_wait=args.skip_wait,
-    )
+    try:
+        outcome = finalize_batch(
+            config,
+            build_device(config),
+            clock=build_clock(),
+            state_dir=state_dir(),
+            dry_run=args.dry_run,
+            skip_wait=args.skip_wait,
+        )
+    except WaitNotElapsedError:
+        _rearm_after_refusal()
+        raise
     if args.dry_run:
         print_safe(
             f"dry-run: {outcome.pending_files} file(s) pending ({outcome.pending_bytes} bytes)"
@@ -171,7 +192,25 @@ def cmd_resume(args: argparse.Namespace) -> int:
         print_safe(f"FAIL: {message}")
     if outcome.failures:
         return int(ExitCode.VERIFICATION_FAILED)
+    try:
+        build_scheduler().cancel()
+    except PixleError:
+        pass
     return int(ExitCode.SUCCESS)
+
+
+def _rearm_after_refusal() -> None:
+    """A scheduled resume that fired early re-arms itself for ready_at."""
+    try:
+        state = load_batches(state_dir() / BATCHES_FILENAME)
+        if state.current_batch is None:
+            return
+        ready_at = state.batch(state.current_batch).ready_at
+        if ready_at is None:
+            return
+        build_scheduler().schedule_resume(ready_at)
+    except PixleError:
+        pass
 
 
 def cmd_stats(args: argparse.Namespace) -> int:

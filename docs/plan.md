@@ -297,7 +297,9 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
 - [x] **7. CLI + sim dev mode** (`PIXLE_*` env contract).
       → subprocess e2e: preflight → push → status → early-refusal → clock advance →
       resume → stats, asserting exit codes and zero/unexpected-mutation checks.
-- [ ] **8. Windows wiring + acceptance.**
+- [ ] **8. Windows wiring + acceptance.** — code + docs done (scheduler port,
+      Windows schtasks adapter, acceptance script); the on-PC acceptance run
+      itself is the remaining human step.
       → pure-function tests for schtasks argv + adb resolution (Linux-runnable);
       run the acceptance script on the Windows PC (human), evidence recorded.
 - [ ] **9. Emulator tier** (docker + KVM; SDK on /ssd).
