@@ -264,17 +264,35 @@ class AdbDevice:
         )
 
     def prune_empty_dirs(self, serial: str, dir: str, timeout: float | None = None) -> None:
-        command = f"find {shlex.quote(dir)} -mindepth 1 -type d -empty -delete"
-        result = self._execute(
-            ["-s", serial, "shell", command],
+        listing = self._execute(
+            ["-s", serial, "shell", f"find {shlex.quote(dir)} -mindepth 1 -type d"],
             key="prune",
             timeout=self._timeout("prune", timeout),
             what=f"prune {dir}",
             fail_on_error=False,
         )
-        if result.returncode == 0 or "No such file or directory" in result.stderr:
-            return
-        raise classify_adb_failure(result.stderr, what=f"prune {dir}")
+        if listing.returncode != 0:
+            if "No such file or directory" in listing.stderr:
+                return
+            raise classify_adb_failure(listing.stderr, what=f"prune {dir}")
+        prefix = dir.rstrip("/") + "/"
+        directories = sorted(
+            (
+                line.strip()
+                for line in listing.stdout.splitlines()
+                if line.strip().startswith(prefix)
+            ),
+            key=lambda path: path.count("/"),
+            reverse=True,
+        )
+        for path in directories:
+            self._execute(
+                ["-s", serial, "shell", f"rmdir {shlex.quote(path)}"],
+                key="prune",
+                timeout=self._timeout("prune", timeout),
+                what=f"rmdir {path}",
+                fail_on_error=False,
+            )
 
     def _execute(
         self,

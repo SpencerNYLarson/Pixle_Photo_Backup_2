@@ -22,10 +22,6 @@ from .conftest import Harness
 STAGING = "/sdcard/DCIM/PixleBackup"
 
 
-def staging_root(harness: Harness) -> Path:
-    return harness.root() / "sdcard/DCIM/PixleBackup"
-
-
 def seed_tar(tmp_path: Path, layout: dict[str, bytes]) -> Path:
     tar_path = tmp_path / "pixle_batch_test.tar.gz"
     with tarfile.open(tar_path, "w:gz") as bundle:
@@ -84,7 +80,7 @@ def test_capabilities_reports_command_support(harness: Harness) -> None:
 def test_mkdir_creates_and_is_idempotent(harness: Harness) -> None:
     harness.device.mkdir(harness.serial, STAGING)
     harness.device.mkdir(harness.serial, STAGING)
-    assert staging_root(harness).is_dir()
+    assert harness.exists(STAGING)
 
 
 def test_free_bytes_reports_device_space(harness: Harness) -> None:
@@ -98,7 +94,7 @@ def test_push_returns_remote_path_and_transfers_bytes(harness: Harness, tmp_path
     harness.device.mkdir(harness.serial, STAGING)
     remote = harness.device.push(harness.serial, local, STAGING)
     assert remote == f"{STAGING}/photo.jpg"
-    assert (staging_root(harness) / "photo.jpg").read_bytes() == b"payload"
+    assert harness.read_bytes(f"{STAGING}/photo.jpg") == b"payload"
 
 
 def test_push_into_missing_directory_raises(harness: Harness, tmp_path: Path) -> None:
@@ -135,8 +131,8 @@ def test_extract_archive_restores_nested_layout(harness: Harness, tmp_path: Path
     harness.device.mkdir(harness.serial, STAGING)
     harness.device.push(harness.serial, tar_path, STAGING)
     harness.device.extract_archive(harness.serial, STAGING, tar_path.name)
-    assert (staging_root(harness) / "2024/IMG_1.jpg").read_bytes() == b"nested"
-    assert (staging_root(harness) / "top.txt").read_bytes() == b"top"
+    assert harness.read_bytes(f"{STAGING}/2024/IMG_1.jpg") == b"nested"
+    assert harness.read_bytes(f"{STAGING}/top.txt") == b"top"
 
 
 def test_extract_missing_archive_raises(harness: Harness) -> None:
@@ -169,10 +165,9 @@ def test_prune_empty_dirs_keeps_staging_and_nonempty(harness: Harness, tmp_path:
     local.write_bytes(b"x")
     device.push(serial, local, f"{STAGING}/keep")
     device.prune_empty_dirs(serial, STAGING)
-    root = staging_root(harness)
-    assert root.is_dir()
-    assert not (root / "a").exists()
-    assert (root / "keep/f.txt").is_file()
+    assert harness.exists(STAGING)
+    assert not harness.exists(f"{STAGING}/a")
+    assert harness.exists(f"{STAGING}/keep/f.txt")
 
 
 def test_offline_device_operations_raise(harness: Harness, tmp_path: Path) -> None:

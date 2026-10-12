@@ -21,6 +21,7 @@ SUPPORTED_SHELL = {
     "mkdir": "mkdir",
     "df": "df",
     "rm": "rm",
+    "rmdir": "rmdir",
     "command": "capability",
     "true": "noop",
 }
@@ -59,7 +60,11 @@ def shell_key(command: str) -> str:
     if tokens[0] == "cd":
         return "tar" if "tar" in tokens else "unknown"
     if tokens[0] == "find":
-        return "prune" if "-delete" in tokens else "find"
+        if "-type" in tokens:
+            index = tokens.index("-type")
+            if index + 1 < len(tokens) and tokens[index + 1] == "f":
+                return "find"
+        return "prune"
     return SUPPORTED_SHELL.get(tokens[0], "unknown")
 
 
@@ -134,6 +139,8 @@ def handle_shell(state: dict, command: str) -> int:
         return _shell_prune(state, tokens)
     if key == "rm":
         return _shell_rm(state, tokens)
+    if key == "rmdir":
+        return _shell_rmdir(state, tokens)
     if key == "capability":
         return _shell_capability(state, tokens)
     return fail(f"unsupported shell command: {command!r}")
@@ -181,16 +188,19 @@ def _shell_prune(state: dict, tokens: list[str]) -> int:
     base = device_local(state, directory)
     if not base.is_dir():
         return fail(f"find: {directory}: No such file or directory")
-    directories = sorted(
-        (path for path in base.rglob("*") if path.is_dir()),
-        key=lambda path: len(path.parts),
-        reverse=True,
-    )
-    for candidate in directories:
-        try:
-            candidate.rmdir()
-        except OSError:
-            pass
+    prefix = directory.rstrip("/")
+    for path in sorted(base.rglob("*")):
+        if path.is_dir():
+            print(f"{prefix}/{path.relative_to(base).as_posix()}")
+    return 0
+
+
+def _shell_rmdir(state: dict, tokens: list[str]) -> int:
+    target = device_local(state, tokens[1])
+    try:
+        target.rmdir()
+    except OSError as exc:
+        return fail(f"rmdir: {tokens[1]}: {exc.strerror or 'failed'}")
     return 0
 
 
