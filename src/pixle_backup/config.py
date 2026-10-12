@@ -28,6 +28,10 @@ class ReservePolicy:
     percent_free: float = 0.15
     absolute_bytes: int = DEFAULT_RESERVE_ABSOLUTE_BYTES
 
+    def reserve_for(self, free_bytes: int) -> int:
+        """Bytes to keep free: max(free x percentFree, absoluteBytes)."""
+        return max(int(free_bytes * self.percent_free), self.absolute_bytes)
+
 
 @dataclass(frozen=True)
 class RetryPolicy:
@@ -49,7 +53,6 @@ class Config:
     wait: WaitPolicy = field(default_factory=WaitPolicy)
     retry: RetryPolicy = field(default_factory=RetryPolicy)
     timeouts: dict[str, dict[str, float]] = field(default_factory=dict)
-    preflight_strict: bool = True
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -96,7 +99,6 @@ def config_from_dict(raw: Any, base_dir: Path) -> Config:
         wait=_wait_policy(raw),
         retry=_retry_policy(raw),
         timeouts=_timeouts(raw),
-        preflight_strict=_boolean(raw, "preflightStrict", True),
     )
 
 
@@ -120,7 +122,6 @@ def config_to_dict(config: Config) -> dict[str, Any]:
             "backoffSeconds": list(config.retry.backoff_seconds),
         },
         "timeouts": {op: dict(params) for op, params in config.timeouts.items()},
-        "preflightStrict": config.preflight_strict,
     }
 
 
@@ -153,13 +154,6 @@ def _optional_string(raw: dict[str, Any], key: str) -> str | None:
         return None
     if not isinstance(value, str):
         raise ConfigError(f"{key} must be a string or null")
-    return value
-
-
-def _boolean(raw: dict[str, Any], key: str, default: bool) -> bool:
-    value = raw.get(key, default)
-    if not isinstance(value, bool):
-        raise ConfigError(f"{key} must be true or false")
     return value
 
 

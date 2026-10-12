@@ -31,7 +31,6 @@ def test_minimal_config_gets_defaults(tmp_path: Path) -> None:
     assert config.reserve_android == ReservePolicy(percent_free=0.60)
     assert config.reserve_windows == ReservePolicy()
     assert config.timeouts == {}
-    assert config.preflight_strict is True
 
 
 def test_save_load_roundtrip(tmp_path: Path) -> None:
@@ -78,7 +77,6 @@ def expect_invalid(tmp_path: Path, overrides: dict[str, object]) -> None:
         {"retryPolicy": {"backoffSeconds": [0]}},
         {"androidPath": "relative/path"},
         {"androidPath": "/sdcard/../DCIM"},
-        {"preflightStrict": "yes"},
         {"timeouts": {"push": {"hardSeconds": "soon"}}},
         {"timeouts": {"push": "fast"}},
         {"sourcePath": 123},

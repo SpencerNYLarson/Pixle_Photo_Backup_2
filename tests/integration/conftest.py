@@ -23,6 +23,7 @@ class PushEnv:
     state_dir: Path
     workspace: Path
     clock: FrozenClock
+    log_dir: Path
 
 
 def write_file(path: Path, data: bytes) -> None:
@@ -49,6 +50,7 @@ def run_finalize(
         env.device,
         clock=env.clock,
         state_dir=env.state_dir,
+        log_dir=env.log_dir,
         dry_run=dry_run,
         skip_wait=skip_wait,
     )
@@ -79,4 +81,5 @@ def push_env(tmp_path: Path) -> PushEnv:
         state_dir=tmp_path / "state",
         workspace=tmp_path / "workspace",
         clock=FrozenClock(T0),
+        log_dir=tmp_path / "logs",
     )

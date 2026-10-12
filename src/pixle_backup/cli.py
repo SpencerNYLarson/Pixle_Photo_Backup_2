@@ -14,11 +14,12 @@ from pixle_backup import __version__
 from pixle_backup.clock import Clock, FrozenClock, SystemClock
 from pixle_backup.config import Config, load_config
 from pixle_backup.core.errors import ConfigError, ExitCode, PixleError, WaitNotElapsedError
+from pixle_backup.core.lock import RunLock
 from pixle_backup.core.manifest import BATCHES_FILENAME, abandon_batch, load_batches, save_batches
 from pixle_backup.device.adb import AdbDevice, resolve_adb_path
 from pixle_backup.device.base import Device, DeviceError
 from pixle_backup.device.sim import DEFAULT_SERIAL, SimDevice
-from pixle_backup.paths import state_dir
+from pixle_backup.paths import log_dir, state_dir
 from pixle_backup.pipeline.finalize import finalize_batch
 from pixle_backup.pipeline.preflight import run_preflight
 from pixle_backup.pipeline.push import push_batch
@@ -64,16 +65,9 @@ def build_clock() -> Clock:
 def cmd_preflight(args: argparse.Namespace) -> int:
     config = load_config(args.config)
     report = run_preflight(config, build_device(config))
-    failures = list(report.failures)
-    warnings = list(report.warnings)
-    if config.preflight_strict:
-        failures += warnings
-        warnings = []
-    for message in failures:
+    for message in report.failures:
         print_safe(f"FAIL: {message}")
-    for message in warnings:
-        print_safe(f"WARN: {message}")
-    if failures:
+    if report.failures:
         return int(ExitCode.PREFLIGHT_FAILED)
     print_safe("preflight: all checks passed")
     return int(ExitCode.SUCCESS)
@@ -167,6 +161,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     except DeviceError as exc:
         description = f"unavailable ({exc})"
     print_safe(f"device: {description}")
+    try:
+        armed = "yes" if build_scheduler().is_armed() else "no"
+    except PixleError as exc:
+        armed = f"unknown ({exc})"
+    print_safe(f"resume armed: {armed}")
     return int(ExitCode.SUCCESS)
 
 
@@ -180,6 +179,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
             build_device(config),
             clock=build_clock(),
             state_dir=state_dir(),
+            log_dir=log_dir(),
             dry_run=args.dry_run,
             skip_wait=args.skip_wait,
         )
@@ -308,6 +308,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command in {"push", "resume"}:
+            with RunLock(state_dir()):
+                return args.handler(args)
         return args.handler(args)
     except PixleError as exc:
         print_safe(f"error: {exc}")

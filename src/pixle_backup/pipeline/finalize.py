@@ -27,6 +27,7 @@ from pathlib import Path
 
 from pixle_backup.clock import Clock
 from pixle_backup.config import Config
+from pixle_backup.core.audit import append_audit
 from pixle_backup.core.dedup import extract_secondary_key, sha256_file
 from pixle_backup.core.errors import PreflightError, StateError, WaitNotElapsedError
 from pixle_backup.core.manifest import (
@@ -45,7 +46,7 @@ from pixle_backup.core.pathguard import resolve_under_fuzzy
 from pixle_backup.core.verify import copy_verify, verify_destination_copy
 from pixle_backup.core.wait import can_finalize
 from pixle_backup.device.base import Device, DeviceError
-from pixle_backup.pipeline.preflight import run_preflight, select_device
+from pixle_backup.pipeline.preflight import destination_free_bytes, run_preflight, select_device
 
 
 @dataclass
@@ -67,6 +68,7 @@ def finalize_batch(
     *,
     clock: Clock,
     state_dir: Path,
+    log_dir: Path,
     dry_run: bool = False,
     skip_wait: bool = False,
 ) -> FinalizeOutcome:
@@ -93,7 +95,7 @@ def finalize_batch(
 
     report = run_preflight(config, device)
     if report.failures:
-        raise PreflightError("; ".join(report.failures))
+        report.raise_for_failures()
     serial = select_device(device, config).serial
 
     if dry_run:
@@ -104,6 +106,20 @@ def finalize_batch(
             pending_files=len(pending),
             pending_bytes=sum(entry.size_bytes for entry in pending),
         )
+
+    pending_bytes = sum(
+        entry.size_bytes
+        for entry in batch.files
+        if not entry.destination_verified and not entry.local_deleted
+    )
+    free = destination_free_bytes(config.destination_path)
+    if free is not None:
+        reserve = config.reserve_windows.reserve_for(free)
+        if free < pending_bytes + reserve:
+            raise PreflightError(
+                f"destination drive is low on space: {pending_bytes} bytes to copy "
+                f"plus a {reserve}-byte reserve, {free} bytes free"
+            )
 
     listing = set(device.list_files(serial, config.android_path))
     if batch.archive_name in listing:
@@ -183,8 +199,24 @@ def finalize_batch(
             try:
                 device.remove(serial, _remote_path(config, entry.rel_path))
                 batch.mark_remote_deleted(entry.rel_path)
+                append_audit(
+                    log_dir,
+                    when=now,
+                    batch=batch.batch_id,
+                    path=entry.rel_path,
+                    scope="remote",
+                    result="deleted",
+                )
             except DeviceError as exc:
                 batch.mark_error(entry.rel_path, f"remote delete failed: {exc}")
+                append_audit(
+                    log_dir,
+                    when=now,
+                    batch=batch.batch_id,
+                    path=entry.rel_path,
+                    scope="remote",
+                    result="failed",
+                )
                 save_batches(state, state_path)
                 continue
         if local_changed:
@@ -199,11 +231,35 @@ def finalize_batch(
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(local), str(target))
                     duplicates_moved += 1
+                    append_audit(
+                        log_dir,
+                        when=now,
+                        batch=batch.batch_id,
+                        path=entry.rel_path,
+                        scope="local",
+                        result="moved",
+                    )
                 else:
                     local.unlink()
+                    append_audit(
+                        log_dir,
+                        when=now,
+                        batch=batch.batch_id,
+                        path=entry.rel_path,
+                        scope="local",
+                        result="deleted",
+                    )
             batch.mark_local_deleted(entry.rel_path)
         except OSError as exc:
             batch.mark_error(entry.rel_path, f"local delete failed: {exc}")
+            append_audit(
+                log_dir,
+                when=now,
+                batch=batch.batch_id,
+                path=entry.rel_path,
+                scope="local",
+                result="failed",
+            )
         save_batches(state, state_path)
 
     try:

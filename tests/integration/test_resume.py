@@ -1,8 +1,11 @@
 import hashlib
+import json
 import shutil
+from dataclasses import replace
 
 import pytest
 
+from pixle_backup.config import ReservePolicy
 from pixle_backup.core.dedup import sha256_file
 from pixle_backup.core.errors import (
     PathGuardError,
@@ -20,7 +23,7 @@ from pixle_backup.core.manifest import (
     save_batches,
 )
 from pixle_backup.core.models import BatchStatus
-from pixle_backup.device.base import DeviceState
+from pixle_backup.device.base import DeviceOfflineError, DeviceState
 
 from .conftest import PushEnv, advance_past_wait, run_finalize, run_push, write_file
 
@@ -206,7 +209,7 @@ def test_offline_device_blocks_all_deletion(push_env: PushEnv) -> None:
     state_path = env.state_dir / BATCHES_FILENAME
     before = state_path.read_bytes()
     env.device.device_state = DeviceState.OFFLINE
-    with pytest.raises(PreflightError):
+    with pytest.raises(DeviceOfflineError):
         run_finalize(env)
     assert state_path.read_bytes() == before
     assert (env.config.source_path / "a.jpg").exists()
@@ -392,3 +395,58 @@ def test_unsafe_manifest_paths_are_a_hard_stop(push_env: PushEnv, bad_rel: str) 
     assert (env.config.source_path / "a.jpg").exists()
     assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
     assert not env.config.destination_path.exists()
+
+
+def test_audit_log_records_every_delete(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    run_finalize(env)
+    lines = (env.log_dir / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+    events = [json.loads(line) for line in lines]
+    assert [(event["scope"], event["result"]) for event in events] == [
+        ("remote", "deleted"),
+        ("local", "deleted"),
+    ]
+    assert all(event["path"] == "a.jpg" for event in events)
+    assert all(event["batch"] for event in events)
+
+
+def test_audit_log_records_failed_deletes(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    env.device.faults.fail_next_remove = True
+    run_finalize(env)
+    events = [
+        json.loads(line)
+        for line in (env.log_dir / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [(event["scope"], event["result"]) for event in events] == [("remote", "failed")]
+
+
+def test_refusals_write_no_audit_lines(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    with pytest.raises(WaitNotElapsedError):
+        run_finalize(env)
+    advance_past_wait(env)
+    env.device.device_state = DeviceState.OFFLINE
+    with pytest.raises(DeviceOfflineError):
+        run_finalize(env)
+    assert not (env.log_dir / "audit.jsonl").exists()
+
+
+def test_resume_refuses_when_destination_is_low_on_space(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    env.config = replace(env.config, reserve_windows=ReservePolicy(0.0, 10**18))
+    with pytest.raises(PreflightError, match="low on space"):
+        run_finalize(env)
+    assert (env.config.source_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]

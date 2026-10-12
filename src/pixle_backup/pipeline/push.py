@@ -74,12 +74,8 @@ class PushOutcome:
     retried: bool = False
 
 
-def compute_reserve(free_bytes: int, policy: ReservePolicy) -> int:
-    return max(int(free_bytes * policy.percent_free), policy.absolute_bytes)
-
-
 def max_batch_bytes(free_bytes: int, policy: ReservePolicy) -> int:
-    return max(0, (free_bytes - compute_reserve(free_bytes, policy)) // 2)
+    return max(0, (free_bytes - policy.reserve_for(free_bytes)) // 2)
 
 
 def list_source_files(root: Path) -> list[Path]:
@@ -186,7 +182,7 @@ def push_batch(
 
     report = run_preflight(config, device)
     if report.failures:
-        raise PreflightError("; ".join(report.failures))
+        report.raise_for_failures()
     serial = select_device(device, config).serial
 
     if stale is not None:

@@ -1,7 +1,9 @@
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
+from pixle_backup.config import ReservePolicy
 from pixle_backup.core.dedup import sha256_file
 from pixle_backup.core.errors import PreflightError, StateError
 from pixle_backup.core.manifest import BATCHES_FILENAME, load_batches
@@ -91,6 +93,16 @@ def test_dedup_skips_files_already_in_destination(push_env: PushEnv) -> None:
     assert env.device.list_files(env.device.serial, STAGING) == ["b.jpg"]
     state = load_batches(env.state_dir / BATCHES_FILENAME)
     assert state.statistics.total_files_deduplicated == 1
+
+
+def test_push_refuses_when_destination_is_low_on_space(push_env: PushEnv) -> None:
+    env = push_env
+    write(env.config.source_path / "photo.jpg", b"payload")
+    env.config = replace(env.config, reserve_windows=ReservePolicy(0.0, 10**18))
+    with pytest.raises(PreflightError, match="low on space"):
+        run_push(env)
+    assert not (env.state_dir / BATCHES_FILENAME).exists()
+    assert not (env.device.root / STAGING_REL).exists()
 
 
 def test_second_push_refuses_while_batch_is_open(push_env: PushEnv) -> None:

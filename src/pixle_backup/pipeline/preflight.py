@@ -3,43 +3,59 @@
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from pixle_backup.config import Config
 from pixle_backup.core.errors import PreflightError
-from pixle_backup.device.base import Device, DeviceError, DeviceInfo, DeviceState
+from pixle_backup.device.base import (
+    Device,
+    DeviceError,
+    DeviceInfo,
+    DeviceNotFoundError,
+    DeviceOfflineError,
+    DeviceState,
+)
 
 
 @dataclass
 class PreflightReport:
     failures: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
+    device_error: DeviceError | None = None
 
-    @property
-    def ok(self) -> bool:
-        return not self.failures
+    def raise_for_failures(self) -> None:
+        """Raise the right error type for the collected failures (exit 3 or 5)."""
+        message = "; ".join(self.failures)
+        if self.device_error is not None:
+            raise type(self.device_error)(message)
+        raise PreflightError(message)
 
 
 def select_device(device: Device, config: Config) -> DeviceInfo:
-    """Pick the target device: configured serial, or exactly one attached."""
+    """Pick the target device: configured serial, or exactly one attached.
+
+    Device-selection failures are typed DeviceErrors (exit 5): the phone is
+    missing, offline, or ambiguous.
+    """
     try:
         devices = device.list_devices()
     except DeviceError as exc:
-        raise PreflightError(f"cannot list devices: {exc}") from exc
+        raise DeviceNotFoundError(f"cannot list devices: {exc}") from exc
     if config.adb_serial:
         matches = [info for info in devices if info.serial == config.adb_serial]
         if not matches:
-            raise PreflightError(f"configured device not connected: {config.adb_serial}")
+            raise DeviceNotFoundError(f"configured device not connected: {config.adb_serial}")
         target = matches[0]
     else:
         if not devices:
-            raise PreflightError("no device connected")
+            raise DeviceNotFoundError("no device connected")
         if len(devices) > 1:
             serials = ", ".join(info.serial for info in devices)
-            raise PreflightError(f"multiple devices connected ({serials}); set adbSerial")
+            raise DeviceError(f"multiple devices connected ({serials}); set adbSerial")
         target = devices[0]
     if target.state is not DeviceState.DEVICE:
-        raise PreflightError(f"device not ready: {target.serial} is {target.state}")
+        raise DeviceOfflineError(f"device not ready: {target.serial} is {target.state}")
     return target
 
 
@@ -54,17 +70,45 @@ def run_preflight(config: Config, device: Device) -> PreflightReport:
         report.failures.append(f"destination path is not a directory: {probe}")
     elif not os.access(probe, os.W_OK):
         report.failures.append(f"destination path is not writable: {probe}")
+    else:
+        report.failures.extend(_destination_space_failures(config, probe))
     try:
         info = select_device(device, config)
-    except PreflightError as exc:
+    except DeviceError as exc:
         report.failures.append(str(exc))
+        report.device_error = exc
         return report
     try:
         capabilities = device.capabilities(info.serial)
     except DeviceError as exc:
         report.failures.append(f"capability check failed: {exc}")
+        report.device_error = exc
         return report
     missing = sorted(name for name, present in capabilities.items() if not present)
     if missing:
         report.failures.append(f"device is missing commands: {', '.join(missing)}")
     return report
+
+
+def destination_free_bytes(destination: Path) -> int | None:
+    """Free bytes on the destination drive, or None when it cannot be read."""
+    probe = destination
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        return shutil.disk_usage(probe).free
+    except OSError:
+        return None
+
+
+def _destination_space_failures(config: Config, probe: Path) -> list[str]:
+    free = destination_free_bytes(probe)
+    if free is None:
+        return []
+    reserve = config.reserve_windows.reserve_for(free)
+    if free < reserve:
+        return [
+            f"destination drive is low on space: {free} bytes free, "
+            f"reserve policy keeps {reserve} bytes"
+        ]
+    return []

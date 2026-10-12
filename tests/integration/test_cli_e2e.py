@@ -7,13 +7,17 @@ from pathlib import Path
 
 import pytest
 
+from pixle_backup.core.lock import RunLock
+
 T0 = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
 
 
 def run_cli(
-    args: list[str], env: dict[str, str], now: datetime
+    args: list[str], env: dict[str, str], now: datetime | None
 ) -> subprocess.CompletedProcess[str]:
-    environment = {**os.environ, **env, "PIXLE_FAKE_NOW": now.isoformat()}
+    environment = {**os.environ, **env}
+    if now is not None:
+        environment["PIXLE_FAKE_NOW"] = now.isoformat()
     return subprocess.run(
         [sys.executable, "-m", "pixle_backup", *args],
         capture_output=True,
@@ -47,6 +51,7 @@ def cli_env(tmp_path: Path) -> dict:
     env = {
         "PIXLE_CONFIG_DIR": str(config_dir),
         "PIXLE_STATE_DIR": str(tmp_path / "state"),
+        "PIXLE_LOG_DIR": str(tmp_path / "logs"),
         "PIXLE_DEVICE": "sim",
         "PIXLE_SIM_ROOT": str(tmp_path / "sim"),
     }
@@ -70,6 +75,7 @@ def test_cli_full_cycle(cli_env: dict) -> None:
     status = run_cli(["status"], env, T0)
     assert status.returncode == 0, status.stdout + status.stderr
     assert "no batch in progress" not in status.stdout
+    assert "resume armed:" in status.stdout
 
     before = state_path.read_bytes()
     early = run_cli(["resume"], env, T0)
@@ -119,6 +125,45 @@ def test_cli_abandon_drops_the_batch(cli_env: dict) -> None:
     assert again.returncode == 0, again.stdout + again.stderr
     status = run_cli(["status"], env, T0 + timedelta(minutes=1))
     assert "no batch in progress" not in status.stdout
+
+
+def test_cli_refuses_when_another_run_holds_the_lock(cli_env: dict) -> None:
+    env = cli_env["env"]
+    state_dir = cli_env["tmp_path"] / "state"
+    with RunLock(state_dir):
+        result = run_cli(["push"], env, T0)
+    assert result.returncode == 7, result.stdout + result.stderr
+    assert "another pixle-backup run" in result.stdout
+
+
+def test_cli_missing_device_exits_5(cli_env: dict) -> None:
+    tmp_path = cli_env["tmp_path"]
+    fake_state = tmp_path / "fake_adb.json"
+    fake_state.write_text(
+        json.dumps(
+            {
+                "serial": "S1",
+                "state": "device",
+                "attached": False,
+                "free_bytes": 10**9,
+                "device_root": str(tmp_path / "devroot"),
+                "capabilities": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    repo_root = Path(__file__).resolve().parents[2]
+    env = {key: value for key, value in cli_env["env"].items() if key != "PIXLE_DEVICE"}
+    env["FAKE_ADB_STATE"] = str(fake_state)
+    env["PIXLE_ADB"] = str(repo_root / "tools" / "fake_adb" / "fake_adb")
+
+    push = run_cli(["push"], env, None)
+    assert push.returncode == 5, push.stdout + push.stderr
+    assert "no device connected" in push.stdout
+
+    preflight = run_cli(["preflight"], env, None)
+    assert preflight.returncode == 3, preflight.stdout + preflight.stderr
+    assert "no device connected" in preflight.stdout
 
 
 def test_cli_unknown_device_mode_is_a_preflight_error(cli_env: dict) -> None:
