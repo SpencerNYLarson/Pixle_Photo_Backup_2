@@ -88,6 +88,115 @@ def test_missing_wait_metadata_is_a_hard_stop(push_env: PushEnv) -> None:
     assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
 
 
+def test_missing_push_completed_at_alone_is_a_hard_stop(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    state_path = env.state_dir / BATCHES_FILENAME
+    state = load_batches(state_path)
+    batch = state.batch(state.current_batch)
+    batch.push_completed_at = None
+    save_batches(state, state_path)
+    before = state_path.read_bytes()
+    with pytest.raises(StateError):
+        run_finalize(env)
+    assert state_path.read_bytes() == before
+    assert (env.config.source_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+
+
+def test_source_changed_before_verify_is_a_hard_failure(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    write_file(env.config.source_path / "a.jpg", b"changed")
+    outcome = run_finalize(env)
+    assert outcome.verified_count == 0
+    assert outcome.failures == ["a.jpg: source changed since push"]
+    assert (env.config.source_path / "a.jpg").read_bytes() == b"changed"
+    assert not (env.config.destination_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+
+
+def test_missing_destination_copy_is_rechecked_before_delete(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    env.device.faults.fail_next_remove = True
+    first = run_finalize(env)
+    assert "remote delete failed" in first.failures[0]
+    (env.config.destination_path / "a.jpg").unlink()
+    outcome = run_finalize(env)
+    assert outcome.failures == ["a.jpg: destination copy missing at delete time"]
+    assert (env.config.source_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+
+
+def test_modified_destination_copy_is_rechecked_before_delete(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    env.device.faults.fail_next_remove = True
+    run_finalize(env)
+    write_file(env.config.destination_path / "a.jpg", b"tampered")
+    outcome = run_finalize(env)
+    assert outcome.failures == ["a.jpg: destination copy changed since verification"]
+    assert (env.config.source_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+
+
+def test_source_changed_after_verify_keeps_local_copy(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    env.device.faults.fail_next_remove = True
+    run_finalize(env)
+    write_file(env.config.source_path / "a.jpg", b"changed")
+    outcome = run_finalize(env)
+    assert outcome.failures == []
+    assert any("source changed since push" in message for message in outcome.warnings)
+    assert (env.config.source_path / "a.jpg").read_bytes() == b"changed"
+    assert (env.config.destination_path / "a.jpg").read_bytes() == b"one"
+    assert env.device.list_files(env.device.serial, STAGING) == []
+    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    assert state.current_batch is None
+
+
+def test_resume_dry_run_leaves_the_stale_archive_on_device(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    batch = state.batch(state.current_batch)
+    staging = env.device.root / "sdcard/DCIM/PixleBackup"
+    write_file(staging / batch.archive_name, b"stale archive")
+    outcome = run_finalize(env, dry_run=True)
+    assert outcome.performed is False
+    assert outcome.pending_files == 1
+    assert (staging / batch.archive_name).exists()
+    assert (env.config.source_path / "a.jpg").exists()
+
+
+def test_nfd_named_source_file_round_trips(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "cafe\u0301.jpg", b"nfd bytes")
+    outcome = run_push(env)
+    assert outcome.selected_count == 1
+    advance_past_wait(env)
+    final = run_finalize(env)
+    assert final.failures == []
+    assert final.deleted_count == 1
+    assert not any(path.is_file() for path in env.config.source_path.rglob("*"))
+    assert (env.config.destination_path / "caf\u00e9.jpg").read_bytes() == b"nfd bytes"
+    assert env.device.list_files(env.device.serial, STAGING) == []
+
+
 def test_offline_device_blocks_all_deletion(push_env: PushEnv) -> None:
     env = push_env
     write_file(env.config.source_path / "a.jpg", b"one")

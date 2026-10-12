@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import unicodedata
 from pathlib import Path
 
@@ -66,3 +67,34 @@ def resolve_under(root: Path, rel_path: str) -> Path:
     if not is_within(candidate, resolved_root):
         raise PathGuardError(f"path escapes root: {rel_path!r} not under {root}")
     return candidate
+
+
+def resolve_under_fuzzy(root: Path, rel_path: str) -> Path:
+    """Resolve like resolve_under but tolerate NFC/NFD differences in names.
+
+    Filesystems do not normalize Unicode, so an NFC manifest path may not match
+    an NFD-named file on disk (common for macOS/iOS imports). When the direct
+    resolution does not exist, match each segment against the real directory
+    entries after NFC normalization. Falls back to the canonical path when no
+    match is found (the caller then reports it missing).
+    """
+    resolved = resolve_under(root, rel_path)
+    if resolved.exists():
+        return resolved
+    resolved_root = root.resolve()
+    current = resolved_root
+    for segment in normalize_rel_path(rel_path).split("/"):
+        target = normalize_name(segment)
+        try:
+            entries = os.listdir(current)
+        except OSError:
+            return resolved
+        for name in entries:
+            if normalize_name(name) == target:
+                current = current / name
+                break
+        else:
+            return resolved
+    if is_within(current, resolved_root):
+        return current
+    return resolved

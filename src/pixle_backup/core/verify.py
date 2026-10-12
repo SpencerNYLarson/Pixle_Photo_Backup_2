@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pixle_backup.core.dedup import sha256_file
-from pixle_backup.core.pathguard import resolve_under
+from pixle_backup.core.pathguard import resolve_under, resolve_under_fuzzy
 
 
 @dataclass(frozen=True)
@@ -16,25 +16,37 @@ class CopyResult:
     verified: bool
     duplicate: bool
     error: str | None = None
-    source_hash: str | None = None
 
 
-def copy_verify(source_root: Path, destination_root: Path, rel_path: str) -> CopyResult:
+def copy_verify(
+    source_root: Path,
+    destination_root: Path,
+    rel_path: str,
+    expected_sha256: str | None = None,
+) -> CopyResult:
     """Copy one file into the destination and verify hashes.
+
+    ``expected_sha256`` is the hash recorded when the batch was pushed. A
+    mismatch means the source changed after the push, so the batch artifact can
+    no longer be verified (hard failure; nothing is deleted).
 
     A destination file with identical content is a duplicate: it is left as it
     is and reported (the caller decides how to treat the local source copy).
     Unsafe rel_path values raise PathGuardError (hard stop upstream).
     """
-    source = resolve_under(source_root, rel_path)
+    source = resolve_under_fuzzy(source_root, rel_path)
     destination = resolve_under(destination_root, rel_path)
     if not source.is_file():
         return CopyResult(rel_path, verified=False, duplicate=False, error="source file missing")
     source_hash = sha256_file(source)
+    if expected_sha256 is not None and source_hash != expected_sha256:
+        return CopyResult(
+            rel_path, verified=False, duplicate=False, error="source changed since push"
+        )
     if destination.is_file():
         try:
             if sha256_file(destination) == source_hash:
-                return CopyResult(rel_path, True, True, None, source_hash)
+                return CopyResult(rel_path, True, True)
         except OSError as exc:
             return CopyResult(rel_path, False, False, f"cannot read destination: {exc}")
     try:
@@ -44,4 +56,24 @@ def copy_verify(source_root: Path, destination_root: Path, rel_path: str) -> Cop
         return CopyResult(rel_path, False, False, f"copy failed: {exc}")
     if sha256_file(destination) != source_hash:
         return CopyResult(rel_path, False, False, "hash mismatch after copy")
-    return CopyResult(rel_path, True, False, None, source_hash)
+    return CopyResult(rel_path, True, False)
+
+
+def verify_destination_copy(
+    destination_root: Path, rel_path: str, expected_sha256: str
+) -> str | None:
+    """Re-check a destination copy verified in an earlier run.
+
+    Deletion is authorized only by a hash check that ran in this process; a
+    stale ``destination_verified`` flag alone is never trusted. Returns an
+    error message when the copy is missing or no longer matches, else None.
+    """
+    destination = resolve_under(destination_root, rel_path)
+    if not destination.is_file():
+        return "destination copy missing at delete time"
+    try:
+        if sha256_file(destination) != expected_sha256:
+            return "destination copy changed since verification"
+    except OSError as exc:
+        return f"cannot read destination: {exc}"
+    return None

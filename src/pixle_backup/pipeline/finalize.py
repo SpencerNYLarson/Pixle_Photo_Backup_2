@@ -2,7 +2,12 @@
 
 Resume is idempotent and reconciles from real state:
 
-- A file already ``destination_verified`` skips the copy.
+- A file already ``destination_verified`` skips the copy, but its destination
+  copy is re-hashed before any delete: deletion is authorized only by a hash
+  check that ran in this process, never by a stale flag alone.
+- The source is compared to the hash recorded at push time; a source that
+  changed since the push is never deleted (the batch artifact is not the file
+  on disk anymore).
 - A file already ``remote_deleted`` skips the device delete.
 - Per-file flags are saved after every file, so a crash between the remote and
   local delete is reconciled by a re-run.
@@ -19,7 +24,7 @@ from pathlib import Path
 
 from pixle_backup.clock import Clock
 from pixle_backup.config import Config
-from pixle_backup.core.dedup import extract_secondary_key
+from pixle_backup.core.dedup import extract_secondary_key, sha256_file
 from pixle_backup.core.errors import PreflightError, StateError, WaitNotElapsedError
 from pixle_backup.core.manifest import (
     BATCHES_FILENAME,
@@ -33,8 +38,8 @@ from pixle_backup.core.manifest import (
     save_index,
 )
 from pixle_backup.core.models import BatchStatus
-from pixle_backup.core.pathguard import resolve_under
-from pixle_backup.core.verify import copy_verify
+from pixle_backup.core.pathguard import resolve_under_fuzzy
+from pixle_backup.core.verify import copy_verify, verify_destination_copy
 from pixle_backup.core.wait import can_finalize
 from pixle_backup.device.base import Device, DeviceError
 from pixle_backup.pipeline.preflight import run_preflight, select_device
@@ -72,8 +77,10 @@ def finalize_batch(
         raise StateError(f"state inconsistency: current batch {batch.batch_id} is already complete")
 
     now = clock.now()
-    if batch.ready_at is None:
-        raise StateError("batch has no ready_at (missing wait metadata); refusing to finalize")
+    if batch.ready_at is None or batch.push_completed_at is None:
+        raise StateError(
+            "batch is missing wait metadata (push_completed_at/ready_at); refusing to finalize"
+        )
     if not skip_wait and not can_finalize(now, batch.ready_at):
         remaining = batch.ready_at - now
         raise WaitNotElapsedError(
@@ -86,14 +93,6 @@ def finalize_batch(
         raise PreflightError("; ".join(report.failures))
     serial = select_device(device, config).serial
 
-    listing = set(device.list_files(serial, config.android_path))
-    if batch.archive_name in listing:
-        try:
-            device.remove(serial, _remote_path(config, batch.archive_name))
-        except DeviceError:
-            pass
-        listing.discard(batch.archive_name)
-
     if dry_run:
         pending = [entry for entry in batch.files if not entry.local_deleted]
         return FinalizeOutcome(
@@ -103,19 +102,32 @@ def finalize_batch(
             pending_bytes=sum(entry.size_bytes for entry in pending),
         )
 
+    listing = set(device.list_files(serial, config.android_path))
+    if batch.archive_name in listing:
+        try:
+            device.remove(serial, _remote_path(config, batch.archive_name))
+        except DeviceError:
+            pass
+        listing.discard(batch.archive_name)
+
     if batch.status is BatchStatus.PUSHED:
         begin_finalize(batch)
         save_batches(state, state_path)
 
-    verified_now = 0
+    verified_now: set[str] = set()
     for entry in batch.files:
         if entry.destination_verified:
             continue
-        result = copy_verify(config.source_path, config.destination_path, entry.rel_path)
+        result = copy_verify(
+            config.source_path,
+            config.destination_path,
+            entry.rel_path,
+            expected_sha256=entry.sha256 or None,
+        )
         if result.verified:
             entry.duplicate = result.duplicate
             batch.mark_verified(entry.rel_path)
-            verified_now += 1
+            verified_now.add(entry.rel_path)
         else:
             batch.mark_error(entry.rel_path, result.error or "verification failed")
     save_batches(state, state_path)
@@ -125,7 +137,7 @@ def finalize_batch(
     for entry in batch.files:
         if not entry.destination_verified or not entry.sha256:
             continue
-        source = resolve_under(config.source_path, entry.rel_path)
+        source = resolve_under_fuzzy(config.source_path, entry.rel_path)
         secondary = extract_secondary_key(source) if source.is_file() else None
         entries.append((entry.sha256, secondary, entry.rel_path))
     if entries:
@@ -142,6 +154,23 @@ def finalize_batch(
     for entry in batch.files:
         if entry.local_deleted or not entry.destination_verified:
             continue
+        local = resolve_under_fuzzy(config.source_path, entry.rel_path)
+        local_changed = False
+        if entry.rel_path not in verified_now:
+            problem = verify_destination_copy(
+                config.destination_path, entry.rel_path, entry.sha256
+            )
+            if problem:
+                batch.mark_error(entry.rel_path, problem)
+                save_batches(state, state_path)
+                continue
+            if local.is_file():
+                try:
+                    local_changed = sha256_file(local) != entry.sha256
+                except OSError as exc:
+                    batch.mark_error(entry.rel_path, f"cannot hash source: {exc}")
+                    save_batches(state, state_path)
+                    continue
         if entry.rel_path in absent:
             warnings.append(
                 f"{entry.rel_path}: not present on device at resume; local copy kept"
@@ -155,7 +184,10 @@ def finalize_batch(
                 batch.mark_error(entry.rel_path, f"remote delete failed: {exc}")
                 save_batches(state, state_path)
                 continue
-        local = resolve_under(config.source_path, entry.rel_path)
+        if local_changed:
+            warnings.append(f"{entry.rel_path}: source changed since push; local copy kept")
+            save_batches(state, state_path)
+            continue
         try:
             if local.exists():
                 if entry.duplicate:
@@ -187,7 +219,7 @@ def finalize_batch(
     return FinalizeOutcome(
         performed=True,
         batch_id=batch.batch_id,
-        verified_count=verified_now,
+        verified_count=len(verified_now),
         deleted_count=deleted,
         duplicates_moved=duplicates_moved,
         failures=failures,

@@ -63,7 +63,7 @@ def test_dry_run_touches_no_state_and_pushes_nothing(push_env: PushEnv) -> None:
     assert not outcome.performed
     assert outcome.selected_count == 1
     assert outcome.ready_at is None
-    assert env.device.list_files(env.device.serial, STAGING) == []
+    assert not (env.device.root / STAGING_REL).exists()
     assert not (env.state_dir / BATCHES_FILENAME).exists()
     assert not env.workspace.exists() or list(env.workspace.iterdir()) == []
 

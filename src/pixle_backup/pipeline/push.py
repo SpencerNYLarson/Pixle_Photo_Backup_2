@@ -7,6 +7,7 @@ selection capacity is ``(free - reserve) // 2`` where
 
 from __future__ import annotations
 
+import posixpath
 import secrets
 import tarfile
 from dataclasses import dataclass, field
@@ -16,7 +17,7 @@ from pathlib import Path
 from pixle_backup.clock import Clock
 from pixle_backup.config import Config, ReservePolicy
 from pixle_backup.core.dedup import directory_hash_set, extract_secondary_key, sha256_file
-from pixle_backup.core.errors import PreflightError, StateError
+from pixle_backup.core.errors import PathGuardError, PreflightError, StateError
 from pixle_backup.core.manifest import (
     BATCHES_FILENAME,
     INDEX_FILENAME,
@@ -28,7 +29,7 @@ from pixle_backup.core.manifest import (
     start_batch,
 )
 from pixle_backup.core.models import Batch, BatchFile, BatchStatus, DestinationIndex
-from pixle_backup.core.pathguard import normalize_rel_path
+from pixle_backup.core.pathguard import is_safe_rel_path, normalize_rel_path, resolve_under
 from pixle_backup.device.base import Device, DeviceError
 from pixle_backup.pipeline.preflight import run_preflight, select_device
 
@@ -93,6 +94,7 @@ def list_source_files(root: Path) -> list[Path]:
 def build_plan(
     source_root: Path,
     *,
+    destination_root: Path,
     destination_hashes: set[str],
     index: DestinationIndex,
     free_bytes: int,
@@ -101,13 +103,22 @@ def build_plan(
     capacity = max_batch_bytes(free_bytes, reserve)
     plan = Plan()
     used = 0
+    seen: dict[str, Path] = {}
     for path in list_source_files(source_root):
         rel_path = normalize_rel_path(Path(path).relative_to(source_root).as_posix())
+        previous = seen.get(rel_path)
+        if previous is not None:
+            raise PathGuardError(
+                f"two source files normalize to the same path {rel_path!r}: "
+                f"{previous} and {path}"
+            )
+        seen[rel_path] = path
         size = path.stat().st_size
         secondary = extract_secondary_key(path)
         if secondary and secondary in index.by_secondary:
-            plan.dedup_skipped.append(PlanFile(rel_path, path, size))
-            continue
+            if _destination_holds(destination_root, index.by_secondary[secondary]):
+                plan.dedup_skipped.append(PlanFile(rel_path, path, size))
+                continue
         digest = sha256_file(path)
         if digest in destination_hashes:
             plan.dedup_skipped.append(PlanFile(rel_path, path, size, digest))
@@ -121,6 +132,20 @@ def build_plan(
     return plan
 
 
+def _destination_holds(destination_root: Path, rel_path: str) -> bool:
+    """True when the destination still holds the indexed file (existence only).
+
+    A stale secondary-index entry must not skip a real photo: when the
+    destination copy is gone, the file falls through to hash-based selection.
+    """
+    if not is_safe_rel_path(rel_path):
+        return False
+    try:
+        return resolve_under(destination_root, rel_path).is_file()
+    except PathGuardError:
+        return False
+
+
 def create_archive(plan: Plan, archive_path: Path) -> None:
     with tarfile.open(archive_path, "w:gz") as bundle:
         for entry in sorted(plan.selected, key=lambda item: item.rel_path):
@@ -128,7 +153,7 @@ def create_archive(plan: Plan, archive_path: Path) -> None:
 
 
 def make_batch_id(now: datetime) -> str:
-    return f"b{now:%Y%m%d_%H%M%S}_{secrets.token_hex(2)}"
+    return f"b{now:%Y%m%d_%H%M%S}_{secrets.token_hex(4)}"
 
 
 def push_batch(
@@ -154,10 +179,17 @@ def push_batch(
 
     destination_hashes = directory_hash_set(config.destination_path)
     index = load_index(state_dir / INDEX_FILENAME)
-    device.mkdir(serial, config.android_path)
-    free_bytes = device.free_bytes(serial, config.android_path)
+    if dry_run:
+        try:
+            free_bytes = device.free_bytes(serial, config.android_path)
+        except DeviceError:
+            free_bytes = device.free_bytes(serial, posixpath.dirname(config.android_path))
+    else:
+        device.mkdir(serial, config.android_path)
+        free_bytes = device.free_bytes(serial, config.android_path)
     plan = build_plan(
         config.source_path,
+        destination_root=config.destination_path,
         destination_hashes=destination_hashes,
         index=index,
         free_bytes=free_bytes,

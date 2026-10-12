@@ -323,6 +323,6 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
   (v1 re-hashed the whole destination every run) is a deliberate follow-up, not MVP.
 - `run --loop` (push → wait → finalize → next batch unattended) is a follow-up
   enabled by this structure; not in this plan.
-- v1 HEAD contains no test files; the old `.github/copilot-instructions.md`
-  referenced a `tests/` suite that was never committed (aspirational). v2 tests are
-  built from scratch.
+- v1 HEAD contains no test files; v1's agent instructions referenced a `tests/`
+  suite that was never committed (aspirational). v2 tests are built from
+  scratch.
