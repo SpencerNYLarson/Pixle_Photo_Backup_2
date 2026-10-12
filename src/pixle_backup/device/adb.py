@@ -225,6 +225,17 @@ class AdbDevice:
         self, serial: str, local_file: Path, remote_dir: str, timeout: float | None = None
     ) -> str:
         local = Path(local_file)
+        probe = self._execute(
+            ["-s", serial, "shell", f"test -d {shlex.quote(remote_dir)}"],
+            key="push",
+            timeout=self._timeout("push", timeout),
+            what=f"test -d {remote_dir}",
+            fail_on_error=False,
+        )
+        if probe.returncode != 0:
+            if probe.stderr.strip():
+                raise classify_adb_failure(probe.stderr, what=f"test -d {remote_dir}", write=True)
+            raise DeviceWriteError(f"remote directory not found: {remote_dir}")
         self._execute(
             ["-s", serial, "push", str(local), remote_dir],
             key="push",

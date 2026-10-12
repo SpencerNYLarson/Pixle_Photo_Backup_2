@@ -97,7 +97,7 @@ class SimDevice:
         source = Path(local_file)
         destination_dir = self._local(remote_dir)
         if not destination_dir.is_dir():
-            raise DeviceError(f"remote directory not found: {remote_dir}")
+            raise DeviceWriteError(f"remote directory not found: {remote_dir}")
         data = source.read_bytes()
         destination = destination_dir / source.name
         if self._take_fault("disconnect_mid_transfer"):

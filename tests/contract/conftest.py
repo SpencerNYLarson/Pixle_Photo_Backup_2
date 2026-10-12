@@ -95,6 +95,9 @@ def _make_emulator(emulator: dict) -> Harness:
             timeout=30,
         )
 
+    # The emulator persists across tests: start each one from a clean staging dir.
+    adb("shell", "rm -rf /sdcard/DCIM/PixleBackup")
+
     def exists(path: str) -> bool:
         return adb("shell", f"test -e {path}").returncode == 0
 

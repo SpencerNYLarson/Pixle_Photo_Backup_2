@@ -24,6 +24,7 @@ SUPPORTED_SHELL = {
     "rmdir": "rmdir",
     "command": "capability",
     "true": "noop",
+    "test": "test",
 }
 
 
@@ -143,6 +144,8 @@ def handle_shell(state: dict, command: str) -> int:
         return _shell_rmdir(state, tokens)
     if key == "capability":
         return _shell_capability(state, tokens)
+    if key == "test":
+        return _shell_test(state, tokens)
     return fail(f"unsupported shell command: {command!r}")
 
 
@@ -222,6 +225,12 @@ def _shell_capability(state: dict, tokens: list[str]) -> int:
         return 0
     print(f"command: {command}: not found", file=sys.stderr)
     return 1
+
+
+def _shell_test(state: dict, tokens: list[str]) -> int:
+    if len(tokens) == 3 and tokens[1] == "-d":
+        return 0 if device_local(state, tokens[2]).is_dir() else 1
+    return 2
 
 
 def main() -> int:

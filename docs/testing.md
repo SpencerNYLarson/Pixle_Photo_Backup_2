@@ -61,7 +61,24 @@ Operation keys used by `fail_next`/`delay_ms`/`calls`: `devices`, `state`,
 
 ## Emulator setup
 
-Docker + KVM route, AVD fixture spec — *(filled in M9)*
+One-time host setup (~1.5 GB download; the SDK lives on the SSD; containers
+run as your user):
+
+    bash tools/emulator/setup_sdk.sh
+
+Run the contract suite against a real Android shell — starts a headless AVD in
+a container (`--device /dev/kvm`), waits for boot (~1 min), then stops it:
+
+    PIXLE_EMULATOR=1 .venv/bin/python -m pytest tests/contract -q
+
+Details: image from `tools/emulator/Dockerfile`; the emulator's adb port is
+published through socat (host 5555) and the host adb connects to
+`localhost:5555`; the AVD is pinned to `system-images;android-30;default;x86_64`
+(override the AVD name with `PIXLE_EMULATOR_AVD`). The harness wipes
+`/sdcard/DCIM/PixleBackup` before each test because the emulator persists
+across tests. Device-state control tests (offline / unauthorized / detach /
+free-space injection) skip on the emulator — those are covered by sim and
+fake adb.
 
 ## Acceptance script (real Windows PC + Pixel)
 
