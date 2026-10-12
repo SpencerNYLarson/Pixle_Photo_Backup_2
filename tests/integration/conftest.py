@@ -41,13 +41,16 @@ def run_push(env: PushEnv, *, dry_run: bool = False) -> PushOutcome:
     )
 
 
-def run_finalize(env: PushEnv, *, dry_run: bool = False) -> FinalizeOutcome:
+def run_finalize(
+    env: PushEnv, *, dry_run: bool = False, skip_wait: bool = False
+) -> FinalizeOutcome:
     return finalize_batch(
         env.config,
         env.device,
         clock=env.clock,
         state_dir=env.state_dir,
         dry_run=dry_run,
+        skip_wait=skip_wait,
     )
 
 

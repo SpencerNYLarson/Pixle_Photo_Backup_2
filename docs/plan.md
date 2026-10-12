@@ -294,7 +294,7 @@ Docker route (verified on this box: containers can open `/dev/kvm`):
 - [x] **6. Finalize pipeline vs sim + fake clock.**
       → all named safety tests pass; crash-between-deletes reconciles; re-run is a
       no-op.
-- [ ] **7. CLI + sim dev mode** (`PIXLE_*` env contract).
+- [x] **7. CLI + sim dev mode** (`PIXLE_*` env contract).
       → subprocess e2e: preflight → push → status → early-refusal → clock advance →
       resume → stats, asserting exit codes and zero/unexpected-mutation checks.
 - [ ] **8. Windows wiring + acceptance.**

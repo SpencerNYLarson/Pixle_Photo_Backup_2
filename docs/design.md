@@ -183,6 +183,23 @@ Rules:
 - Statistics count only `destination_verified` files; re-runs must not
   double-count (a batch folds into statistics exactly once, at completion).
 
+## CLI
+
+    pixle-backup [--config PATH] <command>
+
+| Command | Behavior |
+|---|---|
+| `preflight` | findings report; warnings become failures when `preflightStrict`; exit 3 on failure |
+| `push [--dry-run]` | select + push the next batch; prints the batch id and `ready_at` |
+| `status` | current batch, time remaining, device presence |
+| `resume [--dry-run] [--skip-wait]` | finalize; exit 4 when too early, 6 when any file failed |
+| `stats` | lifetime totals |
+
+`--skip-wait` skips only the wait gate; device sanity and SHA-256 verification
+still run before any delete. Typed errors print as `error: <message>` and
+return the exit code of the underlying error (table above). Dev/test mode is
+driven entirely by the `PIXLE_*` environment contract (docs/testing.md).
+
 ## Device contract
 
 `src/pixle_backup/device/base.py` defines the port; `tests/contract/` is the

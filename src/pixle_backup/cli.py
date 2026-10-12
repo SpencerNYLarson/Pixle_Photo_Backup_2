@@ -3,9 +3,186 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
 import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
 
 from pixle_backup import __version__
+from pixle_backup.clock import Clock, FrozenClock, SystemClock
+from pixle_backup.config import Config, load_config
+from pixle_backup.core.errors import ConfigError, ExitCode, PixleError
+from pixle_backup.core.manifest import BATCHES_FILENAME, load_batches
+from pixle_backup.device.adb import AdbDevice, resolve_adb_path
+from pixle_backup.device.base import Device, DeviceError
+from pixle_backup.device.sim import DEFAULT_SERIAL, SimDevice
+from pixle_backup.paths import state_dir
+from pixle_backup.pipeline.finalize import finalize_batch
+from pixle_backup.pipeline.preflight import run_preflight
+from pixle_backup.pipeline.push import push_batch
+
+
+def build_device(config: Config) -> Device:
+    mode = os.environ.get("PIXLE_DEVICE", "")
+    if mode == "sim":
+        root = Path(os.environ.get("PIXLE_SIM_ROOT") or (state_dir() / "sim"))
+        return SimDevice(root, serial=config.adb_serial or DEFAULT_SERIAL)
+    if mode:
+        raise ConfigError(f"unknown PIXLE_DEVICE mode: {mode!r}")
+    adb_path = resolve_adb_path(config.adb_path)
+    return AdbDevice(adb_path, retry=config.retry, timeouts=config.timeouts)
+
+
+def build_clock() -> Clock:
+    fake = os.environ.get("PIXLE_FAKE_NOW")
+    if not fake:
+        return SystemClock()
+    if os.environ.get("PIXLE_DEVICE") != "sim":
+        raise ConfigError("PIXLE_FAKE_NOW is only honored when PIXLE_DEVICE=sim")
+    try:
+        moment = datetime.fromisoformat(fake)
+    except ValueError as exc:
+        raise ConfigError(f"PIXLE_FAKE_NOW is not an ISO-8601 timestamp: {fake!r}") from exc
+    if moment.tzinfo is None or moment.tzinfo.utcoffset(moment) is None:
+        raise ConfigError("PIXLE_FAKE_NOW must include a timezone offset")
+    return FrozenClock(moment)
+
+
+def cmd_preflight(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    report = run_preflight(config, build_device(config))
+    failures = list(report.failures)
+    warnings = list(report.warnings)
+    if config.preflight_strict:
+        failures += warnings
+        warnings = []
+    for message in failures:
+        print_safe(f"FAIL: {message}")
+    for message in warnings:
+        print_safe(f"WARN: {message}")
+    if failures:
+        return int(ExitCode.PREFLIGHT_FAILED)
+    print_safe("preflight: all checks passed")
+    return int(ExitCode.SUCCESS)
+
+
+def cmd_push(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    device = build_device(config)
+    workspace = Path(tempfile.mkdtemp(prefix="pixle_push_"))
+    try:
+        outcome = push_batch(
+            config,
+            device,
+            clock=build_clock(),
+            state_dir=state_dir(),
+            workspace=workspace,
+            dry_run=args.dry_run,
+        )
+    finally:
+        shutil.rmtree(workspace, ignore_errors=True)
+    if args.dry_run:
+        print_safe(
+            f"dry-run: would push {outcome.selected_count} file(s), "
+            f"{outcome.selected_bytes} bytes"
+        )
+        print_safe(
+            f"dry-run: {outcome.dedup_skipped} duplicate(s) skipped, "
+            f"{outcome.no_space_skipped} file(s) do not fit"
+        )
+        return int(ExitCode.SUCCESS)
+    if not outcome.performed:
+        print_safe("nothing to push (no new files)")
+        return int(ExitCode.SUCCESS)
+    print_safe(
+        f"pushed batch {outcome.batch_id}: {outcome.selected_count} file(s), "
+        f"{outcome.selected_bytes} bytes"
+    )
+    if outcome.dedup_skipped:
+        print_safe(f"dedup: {outcome.dedup_skipped} file(s) already backed up")
+    if outcome.no_space_skipped:
+        print_safe(f"not fitting this batch: {outcome.no_space_skipped} file(s)")
+    assert outcome.ready_at is not None
+    print_safe(f"ready for resume at: {outcome.ready_at.isoformat()}")
+    print_safe("run: pixle-backup resume")
+    return int(ExitCode.SUCCESS)
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    clock = build_clock()
+    state = load_batches(state_dir() / BATCHES_FILENAME)
+    if state.current_batch is None:
+        print_safe("no batch in progress")
+        return int(ExitCode.SUCCESS)
+    batch = state.batch(state.current_batch)
+    print_safe(
+        f"batch {batch.batch_id}: {batch.status}, "
+        f"{len(batch.files)} file(s), {batch.size_bytes} bytes"
+    )
+    now = clock.now()
+    if batch.ready_at is not None:
+        if now >= batch.ready_at:
+            print_safe(f"wait period complete (ready at {batch.ready_at.isoformat()})")
+        else:
+            print_safe(
+                f"ready at {batch.ready_at.isoformat()} "
+                f"({batch.ready_at - now} remaining)"
+            )
+    device = build_device(config)
+    try:
+        devices = device.list_devices()
+        description = ", ".join(f"{info.serial} ({info.state})" for info in devices) or "none"
+    except DeviceError as exc:
+        description = f"unavailable ({exc})"
+    print_safe(f"device: {description}")
+    return int(ExitCode.SUCCESS)
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    outcome = finalize_batch(
+        config,
+        build_device(config),
+        clock=build_clock(),
+        state_dir=state_dir(),
+        dry_run=args.dry_run,
+        skip_wait=args.skip_wait,
+    )
+    if args.dry_run:
+        print_safe(
+            f"dry-run: {outcome.pending_files} file(s) pending ({outcome.pending_bytes} bytes)"
+        )
+        return int(ExitCode.SUCCESS)
+    if not outcome.performed:
+        print_safe("nothing to resume")
+        return int(ExitCode.SUCCESS)
+    print_safe(
+        f"resumed batch {outcome.batch_id}: verified {outcome.verified_count}, "
+        f"cleaned {outcome.deleted_count}"
+    )
+    if outcome.duplicates_moved:
+        print_safe(f"duplicates moved: {outcome.duplicates_moved}")
+    for message in outcome.warnings:
+        print_safe(f"WARN: {message}")
+    for message in outcome.failures:
+        print_safe(f"FAIL: {message}")
+    if outcome.failures:
+        return int(ExitCode.VERIFICATION_FAILED)
+    return int(ExitCode.SUCCESS)
+
+
+def cmd_stats(args: argparse.Namespace) -> int:
+    state = load_batches(state_dir() / BATCHES_FILENAME)
+    stats = state.statistics
+    print_safe(f"files backed up: {stats.total_files_backed_up}")
+    print_safe(f"bytes backed up: {stats.total_bytes_backed_up}")
+    print_safe(f"batches completed: {stats.total_batches_completed}")
+    print_safe(f"files deduplicated: {stats.total_files_deduplicated}")
+    print_safe(f"bytes saved by dedup: {stats.total_bytes_saved_by_dedup}")
+    return int(ExitCode.SUCCESS)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -14,13 +191,50 @@ def build_parser() -> argparse.ArgumentParser:
         description="Back up photos via a Pixel phone's Google Photos upload.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--config", type=Path, default=None, help="path to pixle.config.json")
+    subcommands = parser.add_subparsers(dest="command", required=True)
+
+    sub = subcommands.add_parser("preflight", help="check config, paths, and device readiness")
+    sub.set_defaults(handler=cmd_preflight)
+
+    sub = subcommands.add_parser("push", help="select and push the next batch")
+    sub.add_argument("--dry-run", action="store_true", help="plan only; touch nothing")
+    sub.set_defaults(handler=cmd_push)
+
+    sub = subcommands.add_parser("status", help="show the current batch")
+    sub.set_defaults(handler=cmd_status)
+
+    sub = subcommands.add_parser("resume", help="copy, verify, and clean up after the wait")
+    sub.add_argument("--dry-run", action="store_true", help="report pending work only")
+    sub.add_argument(
+        "--skip-wait",
+        action="store_true",
+        help="skip the wait gate (verification still runs before any delete)",
+    )
+    sub.set_defaults(handler=cmd_resume)
+
+    sub = subcommands.add_parser("stats", help="lifetime totals")
+    sub.set_defaults(handler=cmd_stats)
+
     return parser
+
+
+def print_safe(message: str) -> None:
+    """Print even when the console encoding cannot emit Unicode filenames."""
+    try:
+        print(message)
+    except UnicodeEncodeError:
+        print(message.encode("ascii", "ignore").decode("ascii"))
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    parser.parse_args(argv)
-    return 0
+    args = parser.parse_args(argv)
+    try:
+        return args.handler(args)
+    except PixleError as exc:
+        print_safe(f"error: {exc}")
+        return int(exc.exit_code)
 
 
 if __name__ == "__main__":

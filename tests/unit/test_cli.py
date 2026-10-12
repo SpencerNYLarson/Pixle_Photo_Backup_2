@@ -2,12 +2,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from pixle_backup import __version__
 from pixle_backup.cli import main
 
 
-def test_main_returns_zero_with_no_args() -> None:
-    assert main([]) == 0
+def test_no_args_is_a_usage_error() -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main([])
+    assert excinfo.value.code == 2
 
 
 def test_version_flag_via_module() -> None:

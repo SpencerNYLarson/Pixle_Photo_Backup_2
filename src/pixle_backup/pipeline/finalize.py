@@ -60,6 +60,7 @@ def finalize_batch(
     clock: Clock,
     state_dir: Path,
     dry_run: bool = False,
+    skip_wait: bool = False,
 ) -> FinalizeOutcome:
     state_dir = Path(state_dir)
     state_path = state_dir / BATCHES_FILENAME
@@ -71,8 +72,9 @@ def finalize_batch(
         raise StateError(f"state inconsistency: current batch {batch.batch_id} is already complete")
 
     now = clock.now()
-    if not can_finalize(now, batch.ready_at):
-        assert batch.ready_at is not None
+    if batch.ready_at is None:
+        raise StateError("batch has no ready_at (missing wait metadata); refusing to finalize")
+    if not skip_wait and not can_finalize(now, batch.ready_at):
         remaining = batch.ready_at - now
         raise WaitNotElapsedError(
             f"wait period not elapsed: ready at {batch.ready_at.isoformat()}"

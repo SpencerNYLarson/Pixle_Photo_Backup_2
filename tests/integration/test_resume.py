@@ -190,6 +190,18 @@ def test_duplicate_rerun_is_a_noop(push_env: PushEnv) -> None:
     assert env.device.list_files(env.device.serial, STAGING) == []
 
 
+def test_skip_wait_still_verifies_before_deleting(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    outcome = run_finalize(env, skip_wait=True)
+    assert outcome.verified_count == 1
+    assert outcome.deleted_count == 1
+    assert not (env.config.source_path / "a.jpg").exists()
+    assert (env.config.destination_path / "a.jpg").read_bytes() == b"one"
+    assert env.device.list_files(env.device.serial, STAGING) == []
+
+
 def test_resume_without_a_batch_is_a_noop(push_env: PushEnv) -> None:
     outcome = run_finalize(push_env)
     assert not outcome.performed

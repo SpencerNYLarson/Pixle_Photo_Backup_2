@@ -24,10 +24,10 @@ Emulator and Windows-only tests are off by default.
 | Variable | Meaning |
 |---|---|
 | `PIXLE_DEVICE=sim` | use SimDevice instead of adb |
-| `PIXLE_SIM_ROOT` | persistent sim storage dir (survives across commands) |
+| `PIXLE_SIM_ROOT` | persistent sim storage dir (default: `<state_dir>/sim`) |
 | `PIXLE_CONFIG_DIR` | override config directory |
 | `PIXLE_STATE_DIR` | override state directory |
-| `PIXLE_FAKE_NOW` | fixed clock time (honored only when `PIXLE_DEVICE=sim`) |
+| `PIXLE_FAKE_NOW` | fixed clock, ISO-8601 with offset (honored only when `PIXLE_DEVICE=sim`) |
 | `PIXLE_ADB` | explicit adb executable path |
 
 ## Fake adb protocol
