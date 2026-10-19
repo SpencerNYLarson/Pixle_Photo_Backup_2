@@ -64,6 +64,7 @@ class Batch:
     files: list[BatchFile] = field(default_factory=list)
     push_completed_at: datetime | None = None
     ready_at: datetime | None = None
+    cloud_confirmed: bool = False
 
     @property
     def size_bytes(self) -> int:
@@ -176,6 +177,7 @@ def batch_to_dict(batch: Batch) -> dict[str, Any]:
             batch.push_completed_at.isoformat() if batch.push_completed_at else None
         ),
         "ready_at": batch.ready_at.isoformat() if batch.ready_at else None,
+        "cloud_confirmed": batch.cloud_confirmed,
         "files": [batch_file_to_dict(entry) for entry in batch.files],
     }
 
@@ -200,6 +202,7 @@ def batch_from_dict(raw: dict[str, Any]) -> Batch:
         ready_at=(
             parse_iso_datetime(raw["ready_at"], "ready_at") if raw.get("ready_at") else None
         ),
+        cloud_confirmed=bool(raw.get("cloud_confirmed", False)),
     )
 
 

@@ -1,4 +1,4 @@
-"""Finalize pipeline: wait gate, presence check, copy+verify, cleanup, complete.
+"""Finalize pipeline: wait gate, heat gate, copy+verify, cloud gate, cleanup, complete.
 
 Resume is idempotent and reconciles from real state:
 
@@ -17,6 +17,9 @@ Resume is idempotent and reconciles from real state:
 - Per-file failures (copy/verify/delete) leave the batch ``finalizing`` and are
   retried by the next resume; ``resume --abandon`` drops a batch that cannot be
   completed without deleting anything.
+- Nothing is deleted until the human confirms the cloud copy
+  (``resume --confirm-cloud`` after checking Google Photos). The timer alone
+  never authorizes a delete.
 """
 
 from __future__ import annotations
@@ -74,6 +77,19 @@ def _check_wait(batch: Batch, now, skip_wait: bool) -> None:
         raise WaitNotElapsedError(
             f"wait period not elapsed: ready at {batch.ready_at.isoformat()}"
             f" ({remaining} remaining)"
+        )
+
+
+def _check_device_cool(config: Config, device: Device, serial: str) -> None:
+    """Pause the resume when the battery is in the hot zone (exit 4, no mutations)."""
+    try:
+        temp = device.battery_temp_c(serial)
+    except DeviceError:
+        return
+    if temp is not None and temp >= config.thermal.pause_c:
+        raise WaitNotElapsedError(
+            f"device battery is hot ({temp:.1f}C >= {config.thermal.pause_c:.0f}C); "
+            f"pausing for cooling, resumes below {config.thermal.resume_c:.0f}C"
         )
 
 
@@ -136,6 +152,7 @@ def finalize_batch(
     log_dir: Path,
     dry_run: bool = False,
     skip_wait: bool = False,
+    confirm_cloud: bool = False,
 ) -> FinalizeOutcome:
     state_dir = Path(state_dir)
     state_path = state_dir / BATCHES_FILENAME
@@ -163,6 +180,7 @@ def finalize_batch(
         )
 
     _ensure_destination_space(config, batch)
+    _check_device_cool(config, device, serial)
 
     listing = set(device.list_files(serial, config.android_path))
     if batch.archive_name in listing:
@@ -177,6 +195,24 @@ def finalize_batch(
     save_batches(state, state_path)
 
     _update_secondary_index(config, state_dir, batch)
+
+    if confirm_cloud and not batch.cloud_confirmed:
+        batch.cloud_confirmed = True
+    if not batch.cloud_confirmed:
+        # The timer elapsed and the PC copy verified, but nobody has seen the
+        # cloud copy yet. Deleting now would trust the timer; hold the batch
+        # in finalizing until the human confirms Google Photos has the files.
+        save_batches(state, state_path)
+        return FinalizeOutcome(
+            performed=True,
+            batch_id=batch.batch_id,
+            verified_count=len(verified_now),
+            failures=[
+                "cloud backup not confirmed: open Google Photos, check this "
+                "batch is backed up, then run 'pixle-backup resume --confirm-cloud'"
+            ],
+        )
+    save_batches(state, state_path)
 
     warnings: list[str] = []
     duplicates_moved = 0

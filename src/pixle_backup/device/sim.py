@@ -24,7 +24,7 @@ from pixle_backup.device.base import (
 
 DEFAULT_SERIAL = "SIM0001"
 DEFAULT_FREE_BYTES = 100 * 1024**3
-DEFAULT_CAPABILITIES = {"tar": True, "find": True, "rm": True, "df": True, "mkdir": True}
+DEFAULT_CAPABILITIES = {"find": True, "rm": True, "df": True, "mkdir": True, "am": True}
 
 
 @dataclass
@@ -48,6 +48,7 @@ class SimDevice:
         free_space_bytes: int = DEFAULT_FREE_BYTES,
         capabilities: dict[str, bool] | None = None,
         faults: SimFaults | None = None,
+        battery_temp_c: float | None = 30.0,
     ) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -59,6 +60,8 @@ class SimDevice:
             DEFAULT_CAPABILITIES if capabilities is None else capabilities
         )
         self.faults = faults or SimFaults()
+        self.battery_temp_celsius = battery_temp_c
+        self.scanned_dirs: list[str] = []
 
     def list_devices(self, timeout: float | None = None) -> list[DeviceInfo]:
         if not self.attached:
@@ -159,6 +162,17 @@ class SimDevice:
                 directory.rmdir()
             except OSError:
                 pass
+
+    def trigger_media_scan(
+        self, serial: str, dir: str, timeout: float | None = None
+    ) -> None:
+        self._require_online()
+        validate_device_path(dir)
+        self.scanned_dirs.append(dir)
+
+    def battery_temp_c(self, serial: str, timeout: float | None = None) -> float | None:
+        self._require_online()
+        return self.battery_temp_celsius
 
     def _require_serial(self, serial: str) -> None:
         if serial != self.serial:

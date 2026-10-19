@@ -178,8 +178,13 @@ def test_resume_dry_run_leaves_the_stale_archive_on_device(push_env: PushEnv) ->
     write_file(env.config.source_path / "a.jpg", b"one")
     run_push(env)
     advance_past_wait(env)
-    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    state_path = env.state_dir / BATCHES_FILENAME
+    state = load_batches(state_path)
     batch = state.batch(state.current_batch)
+    # Simulate a batch from the old archive flow: a leftover archive sits on
+    # the device and the finalize must leave it alone on a dry run.
+    batch.archive_name = "pixle_batch_old.tar.gz"
+    save_batches(state, state_path)
     staging = env.device.root / "sdcard/DCIM/PixleBackup"
     write_file(staging / batch.archive_name, b"stale archive")
     outcome = run_finalize(env, dry_run=True)
@@ -452,3 +457,43 @@ def test_resume_refuses_when_destination_is_low_on_space(push_env: PushEnv) -> N
         run_finalize(env)
     assert (env.config.source_path / "a.jpg").exists()
     assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+
+
+def test_resume_without_cloud_confirm_copies_but_deletes_nothing(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    outcome = run_finalize(env, confirm_cloud=False)
+    assert outcome.performed
+    assert outcome.verified_count == 1
+    assert any("cloud backup not confirmed" in failure for failure in outcome.failures)
+    assert outcome.deleted_count == 0
+    # The PC copy landed, but both the source and the device copy are kept.
+    assert (env.config.source_path / "a.jpg").exists()
+    assert (env.config.destination_path / "a.jpg").read_bytes() == b"one"
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    batch = state.batch(state.current_batch)
+    assert batch.status is BatchStatus.FINALIZING
+    assert batch.cloud_confirmed is False
+
+    final = run_finalize(env)
+    assert final.failures == []
+    assert final.deleted_count == 1
+    assert not (env.config.source_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == []
+
+
+def test_resume_pauses_when_device_is_hot(push_env: PushEnv) -> None:
+    env = push_env
+    write_file(env.config.source_path / "a.jpg", b"one")
+    run_push(env)
+    advance_past_wait(env)
+    env.device.battery_temp_celsius = 44.0
+    with pytest.raises(WaitNotElapsedError, match="hot"):
+        run_finalize(env)
+    assert (env.config.source_path / "a.jpg").exists()
+    assert env.device.list_files(env.device.serial, STAGING) == ["a.jpg"]
+    state = load_batches(env.state_dir / BATCHES_FILENAME)
+    assert state.batch(state.current_batch).status is BatchStatus.PUSHED

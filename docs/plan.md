@@ -69,14 +69,17 @@ phone; there is deliberately no `pull` operation in the device interface.
 
 ## System shape
 
-- **push:** validate config → preflight → scan source (dedup, smallest-first) → pick
-  what fits → tar (source-relative layout preserved) → push → extract on device →
-  verify extraction → record batch + `ready_at` → schedule/print resume time.
-- **resume:** refuse if wait hasn't elapsed (no mutations) → device sanity → check
-  every recorded file is still on the device (name-presence; deep verification is the
-  PC copy) → copy local source → PC destination with per-file SHA-256 → delete
-  verified files remote-then-local → record per-file results → complete → optional
-  next batch (deferred).
+- **push:** validate config → preflight → scan source (dedup, Photos
+  classification, smallest-first) → pick a small batch that fits → push files
+  directly (source-relative layout preserved, NFC-normalized staging) →
+  verify presence → media scan → record batch + `ready_at` → schedule/print
+  resume time.
+- **resume:** refuse if wait hasn't elapsed (no mutations); pause if the
+  battery is hot → device sanity → check every recorded file is still on the
+  device (name-presence; deep verification is the PC copy) → copy local
+  source → PC destination with per-file SHA-256 → hold for human cloud
+  confirmation (`--confirm-cloud`) → delete verified files remote-then-local
+  → record per-file results → complete → optional next batch (deferred).
 - **Crash recovery:** resume reconciles real state (device listing + local presence +
   per-file flags) rather than trusting the status chain. Re-runs are idempotent. If
   state is unrecoverable, the tool refuses and names exactly which files/fields need
@@ -104,8 +107,8 @@ src/pixle_backup/
     sim.py                      # SimDevice (dir-backed, fault injection)
   pipeline/
     preflight.py                # all pre-checks, device + PC, returns findings
-    push.py                     # plan batch → tar → push → extract → record
-    finalize.py                 # wait gate → sanity → copy/verify → cleanup → complete
+    push.py                     # plan batch → direct push → verify → scan → record
+    finalize.py                 # wait/heat gates → sanity → copy/verify → cloud gate → cleanup → complete
     report.py                   # status / stats rendering
   scheduler/
     base.py                     # Scheduler protocol: schedule_resume(at), cancel(), is_armed()
@@ -129,9 +132,9 @@ docs/
 
 ```
 list_devices() -> [DeviceInfo]        state(serial) -> device|offline|unauthorized|unknown
-wait_ready(serial, timeout)           capabilities(serial) -> {tar, find, rm, df, ...}
-free_bytes(serial, path) -> int       mkdir(serial, path)
-push(serial, local_file, remote_dir)  extract_archive(serial, dir, archive)
+wait_ready(serial, timeout)           capabilities(serial) -> {find, rm, df, mkdir, am}
+                                          trigger_media_scan(serial, dir) battery_temp_c(serial)
+push(serial, local_file, remote_dir)  extract_archive(serial, dir, archive) [legacy]
 list_files(serial, dir) -> [str]      remove(serial, path)
 prune_empty_dirs(serial, dir)
 ```

@@ -4,6 +4,7 @@ import pytest
 
 from pixle_backup.core.errors import PreflightError
 from pixle_backup.device.adb import (
+    parse_battery_temp,
     parse_devices_output,
     parse_df_output,
     parse_find_output,
@@ -72,6 +73,16 @@ def test_parse_find_strips_prefix_sorts_and_skips_stray_lines() -> None:
 
 def test_parse_find_empty_output() -> None:
     assert parse_find_output("", "/sdcard/DCIM/PixleBackup") == []
+
+
+def test_parse_battery_temp_reads_tenths_of_a_degree() -> None:
+    output = "Current Battery Service state:\n  temperature: 320\n"
+    assert parse_battery_temp(output) == 32.0
+
+
+def test_parse_battery_temp_returns_none_when_missing_or_garbage() -> None:
+    assert parse_battery_temp("no temperature here\n") is None
+    assert parse_battery_temp("temperature: hot\n") is None
 
 
 def test_resolve_adb_prefers_config_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

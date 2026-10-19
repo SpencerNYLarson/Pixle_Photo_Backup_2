@@ -25,6 +25,8 @@ SUPPORTED_SHELL = {
     "command": "capability",
     "true": "noop",
     "test": "test",
+    "am": "scan",
+    "dumpsys": "battery",
 }
 
 
@@ -146,6 +148,10 @@ def handle_shell(state: dict, command: str) -> int:
         return _shell_capability(state, tokens)
     if key == "test":
         return _shell_test(state, tokens)
+    if key == "scan":
+        return _shell_scan(state, tokens)
+    if key == "battery":
+        return _shell_battery(state, tokens)
     return fail(f"unsupported shell command: {command!r}")
 
 
@@ -231,6 +237,18 @@ def _shell_test(state: dict, tokens: list[str]) -> int:
     if len(tokens) == 3 and tokens[1] == "-d":
         return 0 if device_local(state, tokens[2]).is_dir() else 1
     return 2
+
+
+def _shell_scan(state: dict, tokens: list[str]) -> int:
+    print("Broadcast completed: result=0")
+    return 0
+
+
+def _shell_battery(state: dict, tokens: list[str]) -> int:
+    temp_c = float(state.get("battery_temp_c", 30.0))
+    print("Current Battery Service state:")
+    print(f"  temperature: {int(temp_c * 10)}")
+    return 0
 
 
 def main() -> int:

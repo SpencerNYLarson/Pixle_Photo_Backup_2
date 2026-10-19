@@ -30,6 +30,7 @@ from pixle_backup.device.base import (
 from pixle_backup.device.parsers import (
     _STATE_MAP,
     classify_adb_failure,
+    parse_battery_temp,
     parse_devices_output,
     parse_df_output,
     parse_find_output,
@@ -52,7 +53,7 @@ DEFAULT_PUSH_TIMEOUTS = {
     "baseSeconds": 15.0,
     "throughputMBps": 30.0,
 }
-REQUIRED_COMMANDS = ("tar", "find", "rm", "df", "mkdir")
+REQUIRED_COMMANDS = ("find", "rm", "df", "mkdir", "am")
 
 
 def resolve_adb_path(config_adb_path: str | None = None) -> str:
@@ -243,6 +244,40 @@ class AdbDevice:
                 what=f"rmdir {path}",
                 fail_on_error=False,
             )
+
+    def trigger_media_scan(
+        self, serial: str, dir: str, timeout: float | None = None
+    ) -> None:
+        self._execute(
+            [
+                "-s",
+                serial,
+                "shell",
+                f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE"
+                f" -d {shlex.quote('file://' + dir)}",
+            ],
+            key="scan",
+            timeout=self._timeout("scan", timeout),
+            what=f"media scan {dir}",
+            write=True,
+        )
+
+    def battery_temp_c(self, serial: str, timeout: float | None = None) -> float | None:
+        result = self._execute(
+            ["-s", serial, "shell", "dumpsys battery"],
+            key="battery",
+            timeout=self._timeout("battery", timeout),
+            what=f"dumpsys battery {serial}",
+            fail_on_error=False,
+        )
+        if result.returncode != 0:
+            error = classify_adb_failure(result.stderr, what=f"dumpsys battery {serial}")
+            if isinstance(
+                error, (DeviceNotFoundError, DeviceUnauthorizedError, DeviceOfflineError)
+            ):
+                raise error
+            return None
+        return parse_battery_temp(result.stdout)
 
     def _execute(
         self,

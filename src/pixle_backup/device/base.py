@@ -103,6 +103,16 @@ class Device(Protocol):
         """Remove empty subdirectories of dir (bottom-up); dir itself stays."""
         ...
 
+    def trigger_media_scan(
+        self, serial: str, dir: str, timeout: float | None = None
+    ) -> None:
+        """Ask the device to index dir so backup apps see new files."""
+        ...
+
+    def battery_temp_c(self, serial: str, timeout: float | None = None) -> float | None:
+        """Battery temperature in Celsius, or None when it cannot be read."""
+        ...
+
 
 def remote_join(dir_path: str, name: str) -> str:
     """Join a device directory and entry name with POSIX separators."""

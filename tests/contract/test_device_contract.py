@@ -73,7 +73,8 @@ def test_wait_ready_unauthorized_raises(harness: Harness) -> None:
 
 def test_capabilities_reports_command_support(harness: Harness) -> None:
     capabilities = harness.device.capabilities(harness.serial)
-    assert capabilities["tar"] is True
+    assert capabilities["find"] is True
+    assert capabilities["am"] is True
     assert all(isinstance(value, bool) for value in capabilities.values())
 
 
@@ -184,6 +185,8 @@ def test_offline_device_operations_raise(harness: Harness, tmp_path: Path) -> No
         lambda: device.list_files(serial, STAGING),
         lambda: device.remove(serial, f"{STAGING}/f.txt"),
         lambda: device.prune_empty_dirs(serial, STAGING),
+        lambda: device.trigger_media_scan(serial, STAGING),
+        lambda: device.battery_temp_c(serial),
     ]
     for operation in operations:
         with pytest.raises(DeviceOfflineError):
@@ -196,6 +199,8 @@ def test_unauthorized_device_operations_raise(harness: Harness) -> None:
     for operation in [
         lambda: device.mkdir(serial, STAGING),
         lambda: device.list_files(serial, STAGING),
+        lambda: device.trigger_media_scan(serial, STAGING),
+        lambda: device.battery_temp_c(serial),
     ]:
         with pytest.raises(DeviceUnauthorizedError):
             operation()
@@ -207,6 +212,18 @@ def test_detached_device_operations_raise_not_found(harness: Harness) -> None:
     for operation in [
         lambda: device.state(serial),
         lambda: device.mkdir(serial, STAGING),
+        lambda: device.trigger_media_scan(serial, STAGING),
+        lambda: device.battery_temp_c(serial),
     ]:
         with pytest.raises(DeviceNotFoundError):
             operation()
+
+
+def test_trigger_media_scan_succeeds_on_staging_dir(harness: Harness) -> None:
+    harness.device.mkdir(harness.serial, STAGING)
+    harness.device.trigger_media_scan(harness.serial, STAGING)
+
+
+def test_battery_temp_returns_celsius(harness: Harness) -> None:
+    temp = harness.device.battery_temp_c(harness.serial)
+    assert temp is None or isinstance(temp, float)

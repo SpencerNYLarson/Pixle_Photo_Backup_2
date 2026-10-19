@@ -15,6 +15,7 @@ import sys
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QHBoxLayout,
     QMainWindow,
     QPlainTextEdit,
@@ -82,19 +83,32 @@ class MainWindow(QMainWindow):
             button = QPushButton(label)
             button.clicked.connect(lambda _checked=False, h=handler: self.run_command(h))
             buttons.addWidget(button)
+        options = QHBoxLayout()
+        self.skip_wait = QCheckBox("Skip wait (resume)")
+        self.confirm_cloud = QCheckBox("Cloud copy confirmed (resume deletes)")
+        options.addWidget(self.skip_wait)
+        options.addWidget(self.confirm_cloud)
         layout = QVBoxLayout()
         layout.addLayout(buttons)
+        layout.addLayout(options)
         layout.addWidget(self.log)
         container = QWidget()
         container.setLayout(layout)
         self.setCentralWidget(container)
         self._worker: CommandWorker | None = None
 
+    def args_for(self, handler) -> argparse.Namespace:
+        args = default_args(handler)
+        if handler is cmd_resume:
+            args.skip_wait = self.skip_wait.isChecked()
+            args.confirm_cloud = self.confirm_cloud.isChecked()
+        return args
+
     def run_command(self, handler) -> None:
         if self._worker is not None and self._worker.isRunning():
             self.append("a command is already running")
             return
-        args = default_args(handler)
+        args = self.args_for(handler)
         self.append(f"$ {handler.__name__}")
         worker = CommandWorker(handler, args)
         worker.output.connect(self.append)

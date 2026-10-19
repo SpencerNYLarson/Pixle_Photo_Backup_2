@@ -43,8 +43,11 @@ def run_push(env: PushEnv, *, dry_run: bool = False) -> PushOutcome:
 
 
 def run_finalize(
-    env: PushEnv, *, dry_run: bool = False, skip_wait: bool = False
+    env: PushEnv, *, dry_run: bool = False, skip_wait: bool = False, confirm_cloud: bool = True
 ) -> FinalizeOutcome:
+    # confirm_cloud defaults to True: most tests simulate a user who already
+    # checked Google Photos. The cloud gate itself is covered by dedicated
+    # tests that pass confirm_cloud=False.
     return finalize_batch(
         env.config,
         env.device,
@@ -53,6 +56,7 @@ def run_finalize(
         log_dir=env.log_dir,
         dry_run=dry_run,
         skip_wait=skip_wait,
+        confirm_cloud=confirm_cloud,
     )
 
 

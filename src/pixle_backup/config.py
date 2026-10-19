@@ -21,6 +21,21 @@ from pixle_backup.paths import config_dir
 CONFIG_FILENAME = "pixle.config.json"
 DEFAULT_ANDROID_PATH = "/sdcard/DCIM/PixleBackup"
 DEFAULT_RESERVE_ABSOLUTE_BYTES = 2 * 1024**3
+DEFAULT_BATCH_MAX_FILES = 200
+DEFAULT_BATCH_MAX_BYTES = 500 * 1024**2
+
+
+@dataclass(frozen=True)
+class BatchPolicy:
+    max_files: int = DEFAULT_BATCH_MAX_FILES
+    max_bytes: int = DEFAULT_BATCH_MAX_BYTES
+
+
+@dataclass(frozen=True)
+class ThermalPolicy:
+    block_start_c: float = 41.0
+    pause_c: float = 43.0
+    resume_c: float = 40.0
 
 
 @dataclass(frozen=True)
@@ -53,6 +68,8 @@ class Config:
     wait: WaitPolicy = field(default_factory=WaitPolicy)
     retry: RetryPolicy = field(default_factory=RetryPolicy)
     timeouts: dict[str, dict[str, float]] = field(default_factory=dict)
+    batch: BatchPolicy = field(default_factory=BatchPolicy)
+    thermal: ThermalPolicy = field(default_factory=ThermalPolicy)
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -99,6 +116,8 @@ def config_from_dict(raw: Any, base_dir: Path) -> Config:
         wait=_wait_policy(raw),
         retry=_retry_policy(raw),
         timeouts=_timeouts(raw),
+        batch=_batch_policy(raw),
+        thermal=_thermal_policy(raw),
     )
 
 
@@ -122,6 +141,15 @@ def config_to_dict(config: Config) -> dict[str, Any]:
             "backoffSeconds": list(config.retry.backoff_seconds),
         },
         "timeouts": {op: dict(params) for op, params in config.timeouts.items()},
+        "batchPolicy": {
+            "maxFiles": config.batch.max_files,
+            "maxBytes": config.batch.max_bytes,
+        },
+        "thermalPolicy": {
+            "blockStartC": config.thermal.block_start_c,
+            "pauseC": config.thermal.pause_c,
+            "resumeC": config.thermal.resume_c,
+        },
     }
 
 
@@ -222,6 +250,38 @@ def _retry_policy(raw: dict[str, Any]) -> RetryPolicy:
         if isinstance(item, bool) or not isinstance(item, (int, float)) or item <= 0:
             raise ConfigError("retryPolicy.backoffSeconds entries must be positive numbers")
     return RetryPolicy(max_attempts=max_attempts, backoff_seconds=tuple(float(b) for b in backoff))
+
+
+def _batch_policy(raw: dict[str, Any]) -> BatchPolicy:
+    block = raw.get("batchPolicy")
+    if block is None:
+        return BatchPolicy()
+    if not isinstance(block, dict):
+        raise ConfigError("batchPolicy must be an object")
+    max_files = _integer(block, "maxFiles", DEFAULT_BATCH_MAX_FILES)
+    max_bytes = _integer(block, "maxBytes", DEFAULT_BATCH_MAX_BYTES)
+    if max_files < 1:
+        raise ConfigError("batchPolicy.maxFiles must be >= 1")
+    if max_bytes < 1:
+        raise ConfigError("batchPolicy.maxBytes must be >= 1")
+    return BatchPolicy(max_files=max_files, max_bytes=max_bytes)
+
+
+def _thermal_policy(raw: dict[str, Any]) -> ThermalPolicy:
+    block = raw.get("thermalPolicy")
+    if block is None:
+        return ThermalPolicy()
+    if not isinstance(block, dict):
+        raise ConfigError("thermalPolicy must be an object")
+    block_start = _number(block, "blockStartC", 41.0)
+    pause = _number(block, "pauseC", 43.0)
+    resume = _number(block, "resumeC", 40.0)
+    for name, value in (("blockStartC", block_start), ("pauseC", pause), ("resumeC", resume)):
+        if not 0.0 <= value <= 100.0:
+            raise ConfigError(f"thermalPolicy.{name} must be in [0, 100]")
+    if resume > pause:
+        raise ConfigError("thermalPolicy.resumeC must not exceed pauseC")
+    return ThermalPolicy(block_start_c=block_start, pause_c=pause, resume_c=resume)
 
 
 def _timeouts(raw: dict[str, Any]) -> dict[str, dict[str, float]]:

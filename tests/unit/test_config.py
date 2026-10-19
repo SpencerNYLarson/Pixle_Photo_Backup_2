@@ -3,8 +3,10 @@ from pathlib import Path
 import pytest
 
 from pixle_backup.config import (
+    BatchPolicy,
     ReservePolicy,
     RetryPolicy,
+    ThermalPolicy,
     config_from_dict,
     config_to_dict,
     load_config,
@@ -31,6 +33,44 @@ def test_minimal_config_gets_defaults(tmp_path: Path) -> None:
     assert config.reserve_android == ReservePolicy(percent_free=0.60)
     assert config.reserve_windows == ReservePolicy()
     assert config.timeouts == {}
+    assert config.batch == BatchPolicy()
+    assert config.thermal == ThermalPolicy()
+
+
+def test_batch_and_thermal_policies_flow_through(tmp_path: Path) -> None:
+    raw = base_dict(tmp_path)
+    raw["batchPolicy"] = {"maxFiles": 50, "maxBytes": 10**6}
+    raw["thermalPolicy"] = {"blockStartC": 40.0, "pauseC": 42.0, "resumeC": 39.0}
+    config = config_from_dict(raw, base_dir=tmp_path)
+    assert config.batch == BatchPolicy(max_files=50, max_bytes=10**6)
+    assert config.thermal == ThermalPolicy(block_start_c=40.0, pause_c=42.0, resume_c=39.0)
+    assert load_config_roundtrip_preserves(config, tmp_path)
+
+
+def load_config_roundtrip_preserves(config, tmp_path: Path) -> bool:
+    path = tmp_path / "config" / "pixle.config.json"
+    save_config(config, path)
+    return load_config(path) == config
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"batchPolicy": {"maxFiles": 0, "maxBytes": 10}},
+        {"batchPolicy": {"maxFiles": 10, "maxBytes": 0}},
+        {"batchPolicy": "nope"},
+        {"thermalPolicy": {"blockStartC": -1, "pauseC": 43, "resumeC": 40}},
+        {"thermalPolicy": {"blockStartC": 41, "pauseC": 43, "resumeC": 44}},
+        {"thermalPolicy": "nope"},
+    ],
+)
+def test_bad_batch_and_thermal_policies_are_rejected(
+    tmp_path: Path, overrides: dict[str, object]
+) -> None:
+    raw = base_dict(tmp_path)
+    raw.update(overrides)
+    with pytest.raises(ConfigError):
+        config_from_dict(raw, base_dir=tmp_path)
 
 
 def test_save_load_roundtrip(tmp_path: Path) -> None:

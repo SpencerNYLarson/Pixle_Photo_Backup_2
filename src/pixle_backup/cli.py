@@ -113,6 +113,11 @@ def _report_push_outcome(outcome, dry_run: bool) -> bool:
         )
     if outcome.dedup_skipped:
         print_safe(f"dedup: {outcome.dedup_skipped} file(s) already backed up")
+    if outcome.review_skipped:
+        print_safe(
+            f"review: {outcome.review_skipped} file(s) need a human decision "
+            "(see files-to-review.json)"
+        )
     if outcome.no_space_skipped:
         print_safe(f"not fitting this batch: {outcome.no_space_skipped} file(s)")
     return True
@@ -164,6 +169,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         f"batch {batch.batch_id}: {batch.status}, "
         f"{len(batch.files)} file(s), {batch.size_bytes} bytes"
     )
+    print_safe(f"cloud confirmed: {'yes' if batch.cloud_confirmed else 'no'}")
     now = clock.now()
     if batch.ready_at is not None:
         if now >= batch.ready_at:
@@ -225,6 +231,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 log_dir=log_dir(),
                 dry_run=args.dry_run,
                 skip_wait=args.skip_wait,
+                confirm_cloud=args.confirm_cloud,
             )
     except WaitNotElapsedError:
         _rearm_after_refusal()
@@ -314,6 +321,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--skip-wait",
         action="store_true",
         help="skip the wait gate (verification still runs before any delete)",
+    )
+    sub.add_argument(
+        "--confirm-cloud",
+        action="store_true",
+        help="confirm the cloud copy in Google Photos; required before any delete",
     )
     sub.set_defaults(handler=cmd_resume)
 

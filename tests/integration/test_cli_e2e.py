@@ -83,7 +83,7 @@ def test_cli_full_cycle(cli_env: dict) -> None:
     assert state_path.read_bytes() == before
     assert (source / "a.jpg").exists()
 
-    late = run_cli(["resume"], env, T0 + timedelta(minutes=11))
+    late = run_cli(["resume", "--confirm-cloud"], env, T0 + timedelta(minutes=11))
     assert late.returncode == 0, late.stdout + late.stderr
     assert not (source / "a.jpg").exists()
     assert not (source / "sub" / "b.jpg").exists()
@@ -103,7 +103,7 @@ def test_cli_resume_skip_wait(cli_env: dict) -> None:
     env = cli_env["env"]
     tmp_path = cli_env["tmp_path"]
     assert run_cli(["push"], env, T0).returncode == 0
-    resume = run_cli(["resume", "--skip-wait"], env, T0)
+    resume = run_cli(["resume", "--skip-wait", "--confirm-cloud"], env, T0)
     assert resume.returncode == 0, resume.stdout + resume.stderr
     assert (tmp_path / "destination" / "a.jpg").read_bytes() == b"one"
 

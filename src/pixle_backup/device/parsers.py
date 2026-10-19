@@ -76,6 +76,23 @@ def parse_find_output(stdout: str, dir_path: str) -> list[str]:
     return sorted(files)
 
 
+def parse_battery_temp(stdout: str, what: str = "dumpsys battery") -> float | None:
+    """Battery temperature in Celsius from ``dumpsys battery`` output.
+
+    Android reports tenths of a degree (``temperature: 320`` = 32.0 C).
+    Returns None when the value is absent or unparseable.
+    """
+    for line in stdout.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("temperature:"):
+            continue
+        try:
+            return int(stripped.split(":", 1)[1].strip()) / 10.0
+        except ValueError:
+            return None
+    return None
+
+
 def classify_adb_failure(
     stderr: str, stdout: str = "", what: str = "", write: bool = False
 ) -> DeviceError:

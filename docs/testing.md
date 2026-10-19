@@ -46,20 +46,24 @@ State file schema:
 | `free_bytes` | reported by `df -k` (rounded down to KiB) |
 | `device_root` | directory that stands in for `/` |
 | `capabilities` | `{command: bool}` for `command -v` probes |
+| `capabilities` | `{command: bool}` for `command -v` probes |
 | `fail_next` | `{key: count}` one-shot failures for retry tests |
 | `delay_ms` | `{key: milliseconds}` per-call latency (for timeout tests) |
 | `calls` | every invocation appended as `{key, argv}` (for argv assertions) |
+| `battery_temp_c` | battery temp reported by `dumpsys battery` (default `30.0`) |
 
 Supported invocations: `devices`, `-s S get-state`, `-s S wait-for-device`,
 `-s S push LOCAL REMOTE`, `-s S shell` with `mkdir -p`, `df -k`,
 `find -type f` (file listing), `find -mindepth 1 -type d` (dir listing for
-prune), `rm -f`, `rmdir`, `test -d`, `command -v X`, `cd D && tar -xzf A`,
+prune), `rm -f`, `rmdir`, `test -d`, `command -v X`,
+`am broadcast ...MEDIA_SCANNER_SCAN_FILE...` (media scan, always succeeds),
+`dumpsys battery` (reports `temperature:` from `battery_temp_c` state),
 and `true`. `pull` is deliberately rejected: the v2 device contract has no
 pull.
 
 Operation keys used by `fail_next`/`delay_ms`/`calls`: `devices`, `state`,
 `wait`, `push`, `mkdir`, `df`, `find`, `prune`, `rm`, `rmdir`, `test`,
-`capability`, `noop`.
+`capability`, `scan`, `battery`, `noop`.
 
 ## Emulator setup
 
@@ -84,7 +88,9 @@ fake adb.
 
 ## Acceptance script (real Windows PC + Pixel)
 
-The one step that cannot be machine-checked is the Google Photos upload.
+The one step that cannot be machine-checked is the Google Photos upload, so
+the script makes it a human gate: `resume` copies and verifies but deletes
+nothing until you pass `--confirm-cloud` after seeing the batch in the cloud.
 Everything else is scripted below. Record evidence: date, Windows version,
 `adb version`, device model, and command transcripts for steps 3-9.
 
@@ -93,20 +99,25 @@ Everything else is scripted below. Record evidence: date, Windows version,
    `.venv\Scripts\python tools\fetch_platform_tools\fetch.py` (or point
    `adbPath`/`PIXLE_ADB` at an existing adb).
 2. Config: write `config\pixle.config.json` with disjoint `sourcePath` /
-   `destinationPath`, `androidPath`, and a short wait for testing:
-   `"waitTimePolicy": {"minWaitMinutes": 2, "minutesPerGB": 0}`.
+   `destinationPath`, `androidPath`, a short wait for testing:
+   `"waitTimePolicy": {"minWaitMinutes": 2, "minutesPerGB": 0}`, and a
+   5 GiB phone reserve:
+   `"reservePolicy": {"android": {"percentFree": 0.0, "absoluteBytes": 5368709120}}`.
 3. `pixle-backup preflight` → exit 0, "all checks passed" (phone connected,
    USB debugging authorized).
 4. Put 3 files in the source folder, including one with a unicode/NFD name.
    `pixle-backup push` → batch id and `ready_at` printed.
-   `pixle-backup status` → shows the batch.
+   `pixle-backup status` → shows the batch, `cloud confirmed: no`.
 5. `pixle-backup resume` immediately → exit code 4; source files and phone
    staging unchanged; `state\batches.json` byte-identical.
-6. After `ready_at`: `pixle-backup resume` → destination holds the files
-   (spot-check one with `certutil -hashfile <file> SHA256` against the
-   source), phone staging is empty, source files are gone.
-   `pixle-backup stats` → the batch is counted.
+6. After `ready_at`: `pixle-backup resume` → exit code 6 ("cloud backup not
+   confirmed"); the PC destination holds the files (spot-check one with
+   `certutil -hashfile <file> SHA256` against the source), phone staging and
+   source files are untouched.
 7. Human check: open Google Photos and confirm the photos are in the cloud.
+   Then `pixle-backup resume --confirm-cloud` → destination verified, phone
+   staging empty, source files gone. `pixle-backup stats` → the batch is
+   counted. Check `state\files-to-review.json` for anything Photos skipped.
 8. `schtasks /Query /TN PixleBackup_AutoResume` after a push → task exists;
    after a completed resume → task is gone.
 9. `pixle-backup resume` again → "nothing to resume", exit 0.
