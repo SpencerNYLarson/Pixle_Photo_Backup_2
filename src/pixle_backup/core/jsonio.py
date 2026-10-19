@@ -9,10 +9,6 @@ from pathlib import Path
 from typing import Any
 
 
-def read_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
 def atomic_write_json(path: Path, payload: Any) -> None:
     """Write JSON to path atomically: temp file in the same dir, then replace."""
     path = Path(path)

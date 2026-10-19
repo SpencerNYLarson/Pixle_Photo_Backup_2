@@ -31,6 +31,11 @@ class PreflightReport:
             raise type(self.device_error)(message)
         raise PreflightError(message)
 
+    def ensure_ok(self) -> None:
+        """Raise for collected failures; no-op when the report is clean."""
+        if self.failures:
+            self.raise_for_failures()
+
 
 def select_device(device: Device, config: Config) -> DeviceInfo:
     """Pick the target device: configured serial, or exactly one attached.
@@ -59,13 +64,19 @@ def select_device(device: Device, config: Config) -> DeviceInfo:
     return target
 
 
+def _nearest_existing_ancestor(path: Path) -> Path:
+    """Walk up until an existing path is found (or the root)."""
+    probe = path
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    return probe
+
+
 def run_preflight(config: Config, device: Device) -> PreflightReport:
     report = PreflightReport()
     if not config.source_path.is_dir():
         report.failures.append(f"source folder not found: {config.source_path}")
-    probe = config.destination_path
-    while not probe.exists() and probe.parent != probe:
-        probe = probe.parent
+    probe = _nearest_existing_ancestor(config.destination_path)
     if not probe.is_dir():
         report.failures.append(f"destination path is not a directory: {probe}")
     elif not os.access(probe, os.W_OK):
@@ -92,9 +103,7 @@ def run_preflight(config: Config, device: Device) -> PreflightReport:
 
 def destination_free_bytes(destination: Path) -> int | None:
     """Free bytes on the destination drive, or None when it cannot be read."""
-    probe = destination
-    while not probe.exists() and probe.parent != probe:
-        probe = probe.parent
+    probe = _nearest_existing_ancestor(destination)
     try:
         return shutil.disk_usage(probe).free
     except OSError:

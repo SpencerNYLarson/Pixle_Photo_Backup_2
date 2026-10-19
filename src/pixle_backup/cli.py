@@ -13,7 +13,13 @@ from pathlib import Path
 from pixle_backup import __version__
 from pixle_backup.clock import Clock, FrozenClock, SystemClock
 from pixle_backup.config import Config, load_config
-from pixle_backup.core.errors import ConfigError, ExitCode, PixleError, WaitNotElapsedError
+from pixle_backup.core.errors import (
+    ConfigError,
+    ExitCode,
+    PixleError,
+    StateError,
+    WaitNotElapsedError,
+)
 from pixle_backup.core.lock import RunLock
 from pixle_backup.core.manifest import BATCHES_FILENAME, abandon_batch, load_batches, save_batches
 from pixle_backup.device.adb import AdbDevice, resolve_adb_path
@@ -24,6 +30,7 @@ from pixle_backup.pipeline.finalize import finalize_batch
 from pixle_backup.pipeline.preflight import run_preflight
 from pixle_backup.pipeline.push import push_batch
 from pixle_backup.scheduler.base import Scheduler
+from pixle_backup.scheduler.power import keep_awake
 
 
 def build_device(config: Config) -> Device:
@@ -73,28 +80,15 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     return int(ExitCode.SUCCESS)
 
 
-def cmd_push(args: argparse.Namespace) -> int:
-    config = load_config(args.config)
-    device = build_device(config)
-    workspace = Path(tempfile.mkdtemp(prefix="pixle_push_"))
-    try:
-        outcome = push_batch(
-            config,
-            device,
-            clock=build_clock(),
-            state_dir=state_dir(),
-            workspace=workspace,
-            dry_run=args.dry_run,
-        )
-    finally:
-        shutil.rmtree(workspace, ignore_errors=True)
-    if args.dry_run:
+def _report_push_outcome(outcome, dry_run: bool) -> bool:
+    """Print a push outcome. Returns True when a real push completed."""
+    if dry_run:
         if outcome.retried:
             print_safe(
                 f"dry-run: would retry push of batch {outcome.batch_id} "
                 f"({outcome.selected_count} file(s), {outcome.selected_bytes} bytes)"
             )
-            return int(ExitCode.SUCCESS)
+            return False
         print_safe(
             f"dry-run: would push {outcome.selected_count} file(s), "
             f"{outcome.selected_bytes} bytes"
@@ -103,10 +97,10 @@ def cmd_push(args: argparse.Namespace) -> int:
             f"dry-run: {outcome.dedup_skipped} duplicate(s) skipped, "
             f"{outcome.no_space_skipped} file(s) do not fit"
         )
-        return int(ExitCode.SUCCESS)
+        return False
     if not outcome.performed:
         print_safe("nothing to push (no new files)")
-        return int(ExitCode.SUCCESS)
+        return False
     if outcome.retried:
         print_safe(
             f"retried push of batch {outcome.batch_id}: {outcome.selected_count} file(s), "
@@ -121,12 +115,37 @@ def cmd_push(args: argparse.Namespace) -> int:
         print_safe(f"dedup: {outcome.dedup_skipped} file(s) already backed up")
     if outcome.no_space_skipped:
         print_safe(f"not fitting this batch: {outcome.no_space_skipped} file(s)")
-    assert outcome.ready_at is not None
+    return True
+
+
+def cmd_push(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    device = build_device(config)
+    workspace = Path(tempfile.mkdtemp(prefix="pixle_push_"))
+    try:
+        with keep_awake():
+            outcome = push_batch(
+                config,
+                device,
+                clock=build_clock(),
+                state_dir=state_dir(),
+                workspace=workspace,
+                dry_run=args.dry_run,
+            )
+    finally:
+        shutil.rmtree(workspace, ignore_errors=True)
+    if not _report_push_outcome(outcome, dry_run=args.dry_run):
+        return int(ExitCode.SUCCESS)
+    if outcome.ready_at is None:
+        raise StateError("push completed without wait metadata (ready_at is missing)")
     print_safe(f"ready for resume at: {outcome.ready_at.isoformat()}")
     try:
         build_scheduler().schedule_resume(outcome.ready_at)
         if os.name == "nt":
-            print_safe("automatic resume scheduled (keep the PC logged in)")
+            print_safe(
+                "automatic resume scheduled (wake-capable; keep the PC logged in; "
+                "it runs on wake if sleep lasted past ready_at)"
+            )
     except PixleError as exc:
         print_safe(f"WARN: could not arm automatic resume: {exc}")
     print_safe("run: pixle-backup resume")
@@ -169,31 +188,16 @@ def cmd_status(args: argparse.Namespace) -> int:
     return int(ExitCode.SUCCESS)
 
 
-def cmd_resume(args: argparse.Namespace) -> int:
-    if args.abandon:
-        return _cmd_abandon()
-    config = load_config(args.config)
-    try:
-        outcome = finalize_batch(
-            config,
-            build_device(config),
-            clock=build_clock(),
-            state_dir=state_dir(),
-            log_dir=log_dir(),
-            dry_run=args.dry_run,
-            skip_wait=args.skip_wait,
-        )
-    except WaitNotElapsedError:
-        _rearm_after_refusal()
-        raise
-    if args.dry_run:
+def _report_resume_outcome(outcome, dry_run: bool) -> bool:
+    """Print a resume outcome. Returns True when follow-up applies."""
+    if dry_run:
         print_safe(
             f"dry-run: {outcome.pending_files} file(s) pending ({outcome.pending_bytes} bytes)"
         )
-        return int(ExitCode.SUCCESS)
+        return False
     if not outcome.performed:
         print_safe("nothing to resume")
-        return int(ExitCode.SUCCESS)
+        return False
     print_safe(
         f"resumed batch {outcome.batch_id}: verified {outcome.verified_count}, "
         f"cleaned {outcome.deleted_count}"
@@ -204,6 +208,29 @@ def cmd_resume(args: argparse.Namespace) -> int:
         print_safe(f"WARN: {message}")
     for message in outcome.failures:
         print_safe(f"FAIL: {message}")
+    return True
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    if args.abandon:
+        return _cmd_abandon()
+    config = load_config(args.config)
+    try:
+        with keep_awake():
+            outcome = finalize_batch(
+                config,
+                build_device(config),
+                clock=build_clock(),
+                state_dir=state_dir(),
+                log_dir=log_dir(),
+                dry_run=args.dry_run,
+                skip_wait=args.skip_wait,
+            )
+    except WaitNotElapsedError:
+        _rearm_after_refusal()
+        raise
+    if not _report_resume_outcome(outcome, dry_run=args.dry_run):
+        return int(ExitCode.SUCCESS)
     if outcome.failures:
         return int(ExitCode.VERIFICATION_FAILED)
     try:
@@ -294,6 +321,20 @@ def build_parser() -> argparse.ArgumentParser:
     sub.set_defaults(handler=cmd_stats)
 
     return parser
+
+
+def default_args(handler) -> argparse.Namespace:
+    """Namespace with parser defaults for a handler (keeps the UI in sync).
+
+    Resolves the command by handler identity so new flags are picked up
+    automatically instead of drifting in a hand-built Namespace.
+    """
+    parser = build_parser()
+    for command in ("preflight", "push", "status", "resume", "stats"):
+        args = parser.parse_args([command])
+        if args.handler is handler:
+            return args
+    raise ValueError(f"unknown handler: {handler!r}")
 
 
 def print_safe(message: str) -> None:

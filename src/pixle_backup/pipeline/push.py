@@ -16,8 +16,9 @@ from pathlib import Path
 
 from pixle_backup.clock import Clock
 from pixle_backup.config import Config, ReservePolicy
-from pixle_backup.core.dedup import directory_hash_set, extract_secondary_key, sha256_file
+from pixle_backup.core.dedup import directory_hash_set, extract_secondary_key
 from pixle_backup.core.errors import PathGuardError, PreflightError, StateError
+from pixle_backup.core.hashing import sha256_file
 from pixle_backup.core.manifest import (
     BATCHES_FILENAME,
     INDEX_FILENAME,
@@ -35,7 +36,7 @@ from pixle_backup.core.pathguard import (
     resolve_under,
     resolve_under_fuzzy,
 )
-from pixle_backup.device.base import Device, DeviceError
+from pixle_backup.device.base import Device, DeviceError, best_effort_remove, remote_join
 from pixle_backup.pipeline.preflight import run_preflight, select_device
 
 EXCLUDE_NAMES = {"Thumbs.db", "desktop.ini"}
@@ -116,14 +117,16 @@ def build_plan(
             )
         seen[rel_path] = path
         size = path.stat().st_size
-        secondary = extract_secondary_key(path)
-        if secondary and secondary in index.by_secondary:
-            if _destination_holds(destination_root, index.by_secondary[secondary]):
-                plan.dedup_skipped.append(PlanFile(rel_path, path, size))
-                continue
-        digest = sha256_file(path)
-        if digest in destination_hashes:
-            plan.dedup_skipped.append(PlanFile(rel_path, path, size, digest))
+        skip, digest = _dedup_skip(
+            rel_path,
+            path,
+            size,
+            destination_root=destination_root,
+            destination_hashes=destination_hashes,
+            index=index,
+        )
+        if skip is not None:
+            plan.dedup_skipped.append(skip)
             continue
         entry = PlanFile(rel_path, path, size, digest)
         if used + size > capacity:
@@ -146,6 +149,61 @@ def _destination_holds(destination_root: Path, rel_path: str) -> bool:
         return resolve_under(destination_root, rel_path).is_file()
     except PathGuardError:
         return False
+
+
+def _plan_counts(plan: Plan) -> dict[str, int]:
+    """Shared selected/dedup/no-space counters for PushOutcome."""
+    return {
+        "selected_count": len(plan.selected),
+        "selected_bytes": plan.total_bytes,
+        "dedup_skipped": len(plan.dedup_skipped),
+        "no_space_skipped": len(plan.no_space),
+    }
+
+
+def _dedup_skip(
+    rel_path: str,
+    path: Path,
+    size: int,
+    *,
+    destination_root: Path,
+    destination_hashes: set[str],
+    index: DestinationIndex,
+) -> tuple[PlanFile | None, str | None]:
+    """Return (skip_entry, digest): skip_entry set when already backed up.
+
+    Secondary EXIF key first (existence check), then SHA-256 hash. Digest is
+    returned so the caller can reuse it without re-hashing.
+    """
+    secondary = extract_secondary_key(path)
+    if secondary and secondary in index.by_secondary:
+        if _destination_holds(destination_root, index.by_secondary[secondary]):
+            return PlanFile(rel_path, path, size), None
+    digest = sha256_file(path)
+    if digest in destination_hashes:
+        return PlanFile(rel_path, path, size, digest), digest
+    return None, digest
+
+
+def _push_extract_verify(
+    device: Device,
+    serial: str,
+    android_path: str,
+    archive_path: Path,
+    archive_name: str,
+    expected_paths: list[str],
+) -> None:
+    """Push the archive, extract it, and verify all expected files landed."""
+    device.push(serial, archive_path, android_path)
+    device.extract_archive(serial, android_path, archive_name)
+    present = set(device.list_files(serial, android_path))
+    missing = [rel_path for rel_path in expected_paths if rel_path not in present]
+    if missing:
+        raise StateError(
+            f"extraction verification failed; {len(missing)} file(s) missing on device, "
+            f"first: {missing[0]!r}"
+        )
+    best_effort_remove(device, serial, remote_join(android_path, archive_name))
 
 
 def create_archive(plan: Plan, archive_path: Path) -> None:
@@ -181,8 +239,7 @@ def push_batch(
         stale = current
 
     report = run_preflight(config, device)
-    if report.failures:
-        report.raise_for_failures()
+    report.ensure_ok()
     serial = select_device(device, config).serial
 
     if stale is not None:
@@ -217,12 +274,7 @@ def push_batch(
         free_bytes=free_bytes,
         reserve=config.reserve_android,
     )
-    counts = {
-        "selected_count": len(plan.selected),
-        "selected_bytes": plan.total_bytes,
-        "dedup_skipped": len(plan.dedup_skipped),
-        "no_space_skipped": len(plan.no_space),
-    }
+    counts = _plan_counts(plan)
     if dry_run:
         return PushOutcome(
             performed=False,
@@ -271,19 +323,14 @@ def push_batch(
     try:
         start_batch(state, batch)
         save_batches(state, state_path)
-        device.push(serial, archive_path, config.android_path)
-        device.extract_archive(serial, config.android_path, archive_name)
-        present = set(device.list_files(serial, config.android_path))
-        missing = [entry.rel_path for entry in plan.selected if entry.rel_path not in present]
-        if missing:
-            raise StateError(
-                f"extraction verification failed; {len(missing)} file(s) missing on device, "
-                f"first: {missing[0]!r}"
-            )
-        try:
-            device.remove(serial, f"{config.android_path.rstrip('/')}/{archive_name}")
-        except DeviceError:
-            pass
+        _push_extract_verify(
+            device,
+            serial,
+            config.android_path,
+            archive_path,
+            archive_name,
+            [entry.rel_path for entry in plan.selected],
+        )
         for entry in plan.selected:
             batch.mark_pushed(entry.rel_path)
         record_push_completed(batch, clock.now(), config.wait)
@@ -329,12 +376,7 @@ def _retry_push(
             )
         size = source.stat().st_size
         plan.selected.append(PlanFile(entry.rel_path, source, size, sha256_file(source)))
-    counts = {
-        "selected_count": len(plan.selected),
-        "selected_bytes": plan.total_bytes,
-        "dedup_skipped": 0,
-        "no_space_skipped": 0,
-    }
+    counts = {**_plan_counts(plan), "dedup_skipped": 0, "no_space_skipped": 0}
     if dry_run:
         return PushOutcome(
             performed=False,
@@ -344,8 +386,9 @@ def _retry_push(
             retried=True,
             **counts,
         )
+    by_rel = {entry.rel_path: entry for entry in batch.files}
     for item in plan.selected:
-        entry = batch.file(item.rel_path)
+        entry = by_rel[item.rel_path]
         entry.size_bytes = item.size_bytes
         entry.sha256 = item.sha256 or ""
     workspace.mkdir(parents=True, exist_ok=True)
@@ -353,19 +396,14 @@ def _retry_push(
     create_archive(plan, archive_path)
     try:
         device.mkdir(serial, config.android_path)
-        device.push(serial, archive_path, config.android_path)
-        device.extract_archive(serial, config.android_path, batch.archive_name)
-        present = set(device.list_files(serial, config.android_path))
-        missing = [entry.rel_path for entry in batch.files if entry.rel_path not in present]
-        if missing:
-            raise StateError(
-                f"extraction verification failed; {len(missing)} file(s) missing on device, "
-                f"first: {missing[0]!r}"
-            )
-        try:
-            device.remove(serial, f"{config.android_path.rstrip('/')}/{batch.archive_name}")
-        except DeviceError:
-            pass
+        _push_extract_verify(
+            device,
+            serial,
+            config.android_path,
+            archive_path,
+            batch.archive_name,
+            [entry.rel_path for entry in batch.files],
+        )
         for entry in batch.files:
             batch.mark_pushed(entry.rel_path)
         record_push_completed(batch, clock.now(), config.wait)
@@ -391,7 +429,4 @@ def _remove_stale_archives(device: Device, serial: str, android_path: str) -> No
     for name in entries:
         if "/" in name or not name.startswith("pixle_batch_") or not name.endswith(".tar.gz"):
             continue
-        try:
-            device.remove(serial, f"{android_path.rstrip('/')}/{name}")
-        except DeviceError:
-            pass
+        best_effort_remove(device, serial, remote_join(android_path, name))

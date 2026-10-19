@@ -8,25 +8,18 @@ size+extension match (a false positive would silently skip a real photo).
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 from PIL import ExifTags, Image
 
-CHUNK_SIZE = 1024 * 1024
+from pixle_backup.core.hashing import CHUNK_SIZE, sha256_file  # noqa: F401 — re-exported
+
+__all__ = ["CHUNK_SIZE", "directory_hash_set", "extract_secondary_key", "sha256_file"]
 
 IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".heic", ".webp", ".tif", ".tiff"})
 VIDEO_SUFFIXES = frozenset(
     {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".3gp", ".webm", ".mpg", ".mpeg", ".wmv", ".mts"}
 )
-
-
-def sha256_file(path: str | Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while chunk := handle.read(CHUNK_SIZE):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def directory_hash_set(root: str | Path) -> set[str]:
@@ -69,8 +62,9 @@ def extract_secondary_key(path: str | Path) -> str | None:
         return None
     try:
         with Image.open(file_path) as image:
-            ifd0: dict[int, object] = dict(image.getexif())
-            exif_ifd: dict[int, object] = dict(image.getexif().get_ifd(ExifTags.IFD.Exif))
+            exif = image.getexif()
+            ifd0: dict[int, object] = dict(exif)
+            exif_ifd: dict[int, object] = dict(exif.get_ifd(ExifTags.IFD.Exif))
             merged = {**ifd0, **exif_ifd}
             taken = merged.get(ExifTags.Base.DateTimeOriginal)
             if not taken:
@@ -86,5 +80,5 @@ def extract_secondary_key(path: str | Path) -> str | None:
                 file_path.suffix.lower(),
             ]
         return "|".join(fields)
-    except Exception:
+    except (OSError, ValueError, KeyError, AttributeError):
         return None

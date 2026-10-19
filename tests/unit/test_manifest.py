@@ -193,13 +193,22 @@ def test_success_clears_previous_error() -> None:
 
 def test_index_roundtrip_and_entries(tmp_path: Path) -> None:
     index = DestinationIndex()
-    record_index_entries(index, [("hash1", "skey1", "2024/a.jpg"), ("hash2", None, "b.jpg")])
+    record_index_entries(index, [("skey1", "2024/a.jpg"), ("skey2", "b.jpg")])
     path = tmp_path / "index.json"
     save_index(index, path)
     loaded = load_index(path)
     assert loaded == index
-    assert loaded.by_sha256 == {"hash1": "2024/a.jpg", "hash2": "b.jpg"}
-    assert loaded.by_secondary == {"skey1": "2024/a.jpg"}
+    assert loaded.by_secondary == {"skey1": "2024/a.jpg", "skey2": "b.jpg"}
+
+
+def test_index_ignores_legacy_by_sha256(tmp_path: Path) -> None:
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(
+        '{"schema": 2, "by_sha256": {"hash1": "2024/a.jpg"}, "by_secondary": {"s1": "b.jpg"}}',
+        encoding="utf-8",
+    )
+    loaded = load_index(legacy)
+    assert loaded.by_secondary == {"s1": "b.jpg"}
 
 
 def test_index_missing_and_v1_shaped_are_handled(tmp_path: Path) -> None:

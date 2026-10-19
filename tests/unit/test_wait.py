@@ -31,7 +31,7 @@ def test_ready_at_is_push_time_plus_wait() -> None:
 
 
 def test_ready_at_requires_aware_push_time() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(StateError):
         ready_at(datetime(2026, 1, 1, 12, 0, 0), GIB, WaitPolicy())
 
 
@@ -48,5 +48,5 @@ def test_missing_ready_at_is_a_hard_stop() -> None:
 
 
 def test_can_finalize_requires_aware_now() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(StateError):
         can_finalize(datetime(2026, 1, 1, 12, 0, 0), T0)

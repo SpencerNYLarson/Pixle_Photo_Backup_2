@@ -136,9 +136,16 @@ def test_wait_policy_values_flow_through(tmp_path: Path) -> None:
 
 def test_timeouts_shape_is_validated(tmp_path: Path) -> None:
     data = base_dict(tmp_path)
-    data["timeouts"] = {"push": {"hardSeconds": 120}, "df": {"hardSeconds": 10}}
+    data["timeouts"] = {"push": {"baseSeconds": 30}, "df": {"hardSeconds": 10}}
     config = config_from_dict(data, base_dir=tmp_path)
-    assert config.timeouts == {"push": {"hardSeconds": 120.0}, "df": {"hardSeconds": 10.0}}
+    assert config.timeouts == {"push": {"baseSeconds": 30.0}, "df": {"hardSeconds": 10.0}}
+
+
+def test_push_hard_seconds_is_rejected(tmp_path: Path) -> None:
+    data = base_dict(tmp_path)
+    data["timeouts"] = {"push": {"hardSeconds": 120}}
+    with pytest.raises(ConfigError):
+        config_from_dict(data, base_dir=tmp_path)
 
 
 def test_load_config_errors(tmp_path: Path) -> None:

@@ -234,6 +234,11 @@ def _timeouts(raw: dict[str, Any]) -> dict[str, dict[str, float]]:
     for op, params in block.items():
         if not isinstance(params, dict):
             raise ConfigError(f"timeouts.{op} must be an object")
+        if op == "push" and "hardSeconds" in params:
+            raise ConfigError(
+                "timeouts.push.hardSeconds is not supported "
+                "(push uses baseSeconds/minSeconds/maxSeconds/throughputMBps)"
+            )
         cleaned: dict[str, float] = {}
         for name, value in params.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:

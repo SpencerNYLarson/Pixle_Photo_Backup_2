@@ -13,9 +13,7 @@ from pixle_backup.config import RetryPolicy
 from pixle_backup.device.adb import AdbDevice
 from pixle_backup.device.base import Device, DeviceState
 from pixle_backup.device.sim import SimDevice
-
-FAKE_ADB = Path(__file__).resolve().parents[2] / "tools" / "fake_adb" / "fake_adb"
-FAKE_SERIAL = "FAKE0001"
+from tests.conftest import FAKE_ADB, FAKE_SERIAL, fake_adb_state, save_fake_adb_state
 
 
 @dataclass
@@ -53,20 +51,10 @@ def _make_fake_adb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Harness:
     state_path = tmp_path / "fake_adb_state.json"
     device_root = tmp_path / "device"
     device_root.mkdir()
-    state = {
-        "serial": FAKE_SERIAL,
-        "state": "device",
-        "attached": True,
-        "free_bytes": 100 * 1024**3,
-        "device_root": str(device_root),
-        "capabilities": {"tar": True, "find": True, "rm": True, "df": True, "mkdir": True},
-        "fail_next": {},
-        "delay_ms": {},
-        "calls": [],
-    }
+    state = fake_adb_state(device_root)
 
     def write() -> None:
-        state_path.write_text(json.dumps(state), encoding="utf-8")
+        save_fake_adb_state(state_path, state)
 
     write()
     monkeypatch.setenv("FAKE_ADB_STATE", str(state_path))

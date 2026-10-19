@@ -24,7 +24,14 @@ from PyQt6.QtWidgets import (
 )
 
 from pixle_backup import __version__
-from pixle_backup.cli import cmd_preflight, cmd_push, cmd_resume, cmd_stats, cmd_status
+from pixle_backup.cli import (
+    cmd_preflight,
+    cmd_push,
+    cmd_resume,
+    cmd_stats,
+    cmd_status,
+    default_args,
+)
 from pixle_backup.core.errors import PixleError
 from pixle_backup.core.lock import RunLock
 from pixle_backup.paths import state_dir
@@ -87,7 +94,7 @@ class MainWindow(QMainWindow):
         if self._worker is not None and self._worker.isRunning():
             self.append("a command is already running")
             return
-        args = argparse.Namespace(config=None, dry_run=False, skip_wait=False, abandon=False)
+        args = default_args(handler)
         self.append(f"$ {handler.__name__}")
         worker = CommandWorker(handler, args)
         worker.output.connect(self.append)

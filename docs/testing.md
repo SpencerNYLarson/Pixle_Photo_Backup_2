@@ -116,3 +116,16 @@ must be logged in, or run `resume` manually); the task time is rounded up to
 the next whole minute so it can never fire before `ready_at`; if it ever fires
 early and resume refuses with exit 4, the refusal re-arms the task for
 `ready_at`.
+
+Sleep and long transfers: the program does not stay running during the wait —
+`push` exits after arming the resume task. The task XML sets `WakeToRun` (wakes
+a sleeping PC at `ready_at`) plus `StartWhenAvailable` (runs on wake if sleep
+lasted past the trigger), with battery-saver blocks disabled. During an active
+`push`/`resume` transfer the CLI holds `SetThreadExecutionState` so system
+sleep does not interrupt mid-transfer. Still recommended for large batches:
+keep the PC plugged in and logged in, disable USB selective suspend, keep the
+Pixel connected via USB with Stay-awake/charging on, and in Google Photos turn
+on backup over the connection in use with battery optimization off for Photos
+so Doze does not stall the upload the wait is for. If a transfer is
+interrupted anyway, the batch stays `pushing`/`finalizing` and the next run
+retries — nothing is deleted until the PC-side SHA-256 copy verifies.

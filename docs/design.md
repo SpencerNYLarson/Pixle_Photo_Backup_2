@@ -168,7 +168,7 @@ directory. Unknown keys are ignored.
 }
 ```
 
-`index.json` (schema 2): `{"schema": 2, "by_sha256": {"<sha256>": "<dest-rel-path>"}, "by_secondary": {"<exif-key>": "<dest-rel-path>"}}`.
+`index.json` (schema 2): `{"schema": 2, "by_secondary": {"<exif-key>": "<dest-rel-path>"}}` (older files may contain a `by_sha256` key; it is ignored on read and no longer written).
 
 Rules:
 

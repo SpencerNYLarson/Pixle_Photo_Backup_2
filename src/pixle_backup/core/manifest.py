@@ -89,14 +89,19 @@ def begin_finalize(batch: Batch) -> None:
     batch.advance(BatchStatus.FINALIZING)
 
 
+def _fold_verified_stats(state: BatchesState, batch: Batch) -> None:
+    """Fold a batch's verified files into lifetime statistics."""
+    verified = [entry for entry in batch.files if entry.destination_verified]
+    state.statistics.total_files_backed_up += len(verified)
+    state.statistics.total_bytes_backed_up += sum(entry.size_bytes for entry in verified)
+
+
 def complete_batch(state: BatchesState, batch: Batch) -> None:
     """Finish a batch and fold its verified files into lifetime statistics."""
     batch.advance(BatchStatus.COMPLETE)
     if state.current_batch == batch.batch_id:
         state.current_batch = None
-    verified = [entry for entry in batch.files if entry.destination_verified]
-    state.statistics.total_files_backed_up += len(verified)
-    state.statistics.total_bytes_backed_up += sum(entry.size_bytes for entry in verified)
+    _fold_verified_stats(state, batch)
     state.statistics.total_batches_completed += 1
 
 
@@ -112,9 +117,7 @@ def abandon_batch(state: BatchesState, batch_id: str) -> None:
     batch.advance(BatchStatus.ABANDONED)
     if state.current_batch == batch.batch_id:
         state.current_batch = None
-    verified = [entry for entry in batch.files if entry.destination_verified]
-    state.statistics.total_files_backed_up += len(verified)
-    state.statistics.total_bytes_backed_up += sum(entry.size_bytes for entry in verified)
+    _fold_verified_stats(state, batch)
 
 
 def record_dedup(state: BatchesState, files: int, bytes_saved: int) -> None:
@@ -123,13 +126,11 @@ def record_dedup(state: BatchesState, files: int, bytes_saved: int) -> None:
 
 
 def record_index_entries(
-    index: DestinationIndex, entries: Iterable[tuple[str, str | None, str]]
+    index: DestinationIndex, entries: Iterable[tuple[str, str]]
 ) -> None:
-    """Record (sha256, secondary_key, destination_rel_path) triples."""
-    for sha256, secondary_key, destination_rel in entries:
-        index.by_sha256[sha256] = destination_rel
-        if secondary_key:
-            index.by_secondary[secondary_key] = destination_rel
+    """Record (secondary_key, destination_rel_path) pairs."""
+    for secondary_key, destination_rel in entries:
+        index.by_secondary[secondary_key] = destination_rel
 
 
 def _read_raw(path: Path) -> object:

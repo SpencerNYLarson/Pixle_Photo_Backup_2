@@ -3,16 +3,12 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
-.pixel_venv/
 .pytest_cache/
 .ruff_cache/
 
 # Build artifacts
 build/
 dist/
-release/
-dist_old/
-installer/output/
 
 # Fetched binaries (tools/fetch_platform_tools)
 platform-tools/
@@ -20,7 +16,6 @@ platform-tools/
 # Runtime state & local config
 state/
 config/pixle.config.json
-config/pixle.config.json.bak
 logs/
 *.log
 

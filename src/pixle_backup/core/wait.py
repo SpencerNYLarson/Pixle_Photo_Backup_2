@@ -40,4 +40,4 @@ def can_finalize(now: datetime, batch_ready_at: datetime | None) -> bool:
 
 def _require_aware(moment: datetime) -> None:
     if moment.tzinfo is None or moment.tzinfo.utcoffset(moment) is None:
-        raise ValueError(f"timezone-aware datetime required, got naive: {moment!r}")
+        raise StateError(f"timezone-aware datetime required, got naive: {moment!r}")

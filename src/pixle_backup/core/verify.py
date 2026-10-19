@@ -6,7 +6,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from pixle_backup.core.dedup import sha256_file
+from pixle_backup.core.hashing import sha256_file
 from pixle_backup.core.pathguard import resolve_under, resolve_under_fuzzy
 
 
@@ -38,17 +38,20 @@ def copy_verify(
     destination = resolve_under(destination_root, rel_path)
     if not source.is_file():
         return CopyResult(rel_path, verified=False, duplicate=False, error="source file missing")
-    source_hash = sha256_file(source)
+    try:
+        source_hash = sha256_file(source)
+    except OSError as exc:
+        return CopyResult(rel_path, False, False, f"cannot read source: {exc}")
     if expected_sha256 is not None and source_hash != expected_sha256:
         return CopyResult(
             rel_path, verified=False, duplicate=False, error="source changed since push"
         )
     if destination.is_file():
-        try:
-            if sha256_file(destination) == source_hash:
-                return CopyResult(rel_path, True, True)
-        except OSError as exc:
-            return CopyResult(rel_path, False, False, f"cannot read destination: {exc}")
+        match = _destination_matches(destination, source_hash)
+        if match is True:
+            return CopyResult(rel_path, True, True)
+        if isinstance(match, str):
+            return CopyResult(rel_path, False, False, match)
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
@@ -57,6 +60,28 @@ def copy_verify(
     if sha256_file(destination) != source_hash:
         return CopyResult(rel_path, False, False, "hash mismatch after copy")
     return CopyResult(rel_path, True, False)
+
+
+def _hash_matches(path: Path, expected: str) -> str | None:
+    """Return None when path hashes to expected, else an error message."""
+    try:
+        if sha256_file(path) != expected:
+            return "hash mismatch"
+    except OSError as exc:
+        return f"cannot read destination: {exc}"
+    return None
+
+
+def _destination_matches(destination: Path, source_hash: str) -> bool | str:
+    """True when destination holds source_hash; error string when unreadable."""
+    if not destination.is_file():
+        return False
+    problem = _hash_matches(destination, source_hash)
+    if problem is None:
+        return True
+    if problem.startswith("cannot read destination"):
+        return problem
+    return False
 
 
 def verify_destination_copy(
@@ -71,9 +96,9 @@ def verify_destination_copy(
     destination = resolve_under(destination_root, rel_path)
     if not destination.is_file():
         return "destination copy missing at delete time"
-    try:
-        if sha256_file(destination) != expected_sha256:
-            return "destination copy changed since verification"
-    except OSError as exc:
-        return f"cannot read destination: {exc}"
-    return None
+    problem = _hash_matches(destination, expected_sha256)
+    if problem is None:
+        return None
+    if problem.startswith("cannot read destination"):
+        return problem
+    return "destination copy changed since verification"

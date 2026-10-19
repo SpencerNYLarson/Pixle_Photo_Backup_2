@@ -102,3 +102,16 @@ class Device(Protocol):
     def prune_empty_dirs(self, serial: str, dir: str, timeout: float | None = None) -> None:
         """Remove empty subdirectories of dir (bottom-up); dir itself stays."""
         ...
+
+
+def remote_join(dir_path: str, name: str) -> str:
+    """Join a device directory and entry name with POSIX separators."""
+    return f"{dir_path.rstrip('/')}/{name}"
+
+
+def best_effort_remove(device: Device, serial: str, path: str) -> None:
+    """Remove a device path, ignoring any device-side failure."""
+    try:
+        device.remove(serial, path)
+    except DeviceError:
+        pass

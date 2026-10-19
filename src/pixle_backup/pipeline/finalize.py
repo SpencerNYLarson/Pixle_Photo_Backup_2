@@ -28,8 +28,9 @@ from pathlib import Path
 from pixle_backup.clock import Clock
 from pixle_backup.config import Config
 from pixle_backup.core.audit import append_audit
-from pixle_backup.core.dedup import extract_secondary_key, sha256_file
+from pixle_backup.core.dedup import extract_secondary_key
 from pixle_backup.core.errors import PreflightError, StateError, WaitNotElapsedError
+from pixle_backup.core.hashing import sha256_file
 from pixle_backup.core.manifest import (
     BATCHES_FILENAME,
     INDEX_FILENAME,
@@ -41,11 +42,11 @@ from pixle_backup.core.manifest import (
     save_batches,
     save_index,
 )
-from pixle_backup.core.models import BatchStatus
+from pixle_backup.core.models import Batch, BatchStatus
 from pixle_backup.core.pathguard import resolve_under_fuzzy
 from pixle_backup.core.verify import copy_verify, verify_destination_copy
 from pixle_backup.core.wait import can_finalize
-from pixle_backup.device.base import Device, DeviceError
+from pixle_backup.device.base import Device, DeviceError, best_effort_remove, remote_join
 from pixle_backup.pipeline.preflight import destination_free_bytes, run_preflight, select_device
 
 
@@ -60,6 +61,70 @@ class FinalizeOutcome:
     warnings: list[str] = field(default_factory=list)
     pending_files: int = 0
     pending_bytes: int = 0
+
+
+def _check_wait(batch: Batch, now, skip_wait: bool) -> None:
+    """Enforce the wait gate and metadata presence before any mutation."""
+    if batch.ready_at is None or batch.push_completed_at is None:
+        raise StateError(
+            "batch is missing wait metadata (push_completed_at/ready_at); refusing to finalize"
+        )
+    if not skip_wait and not can_finalize(now, batch.ready_at):
+        remaining = batch.ready_at - now
+        raise WaitNotElapsedError(
+            f"wait period not elapsed: ready at {batch.ready_at.isoformat()}"
+            f" ({remaining} remaining)"
+        )
+
+
+def _ensure_destination_space(config: Config, batch: Batch) -> None:
+    """Refuse before copying when the destination cannot hold pending files."""
+    pending_bytes = sum(entry.size_bytes for entry in _pending_entries(batch))
+    free = destination_free_bytes(config.destination_path)
+    if free is not None:
+        reserve = config.reserve_windows.reserve_for(free)
+        if free < pending_bytes + reserve:
+            raise PreflightError(
+                f"destination drive is low on space: {pending_bytes} bytes to copy "
+                f"plus a {reserve}-byte reserve, {free} bytes free"
+            )
+
+
+def _copy_and_verify(config: Config, batch: Batch) -> set[str]:
+    """Copy+verify every unverified file; returns rel_paths verified this run."""
+    verified_now: set[str] = set()
+    for entry in batch.files:
+        if entry.destination_verified:
+            continue
+        result = copy_verify(
+            config.source_path,
+            config.destination_path,
+            entry.rel_path,
+            expected_sha256=entry.sha256 or None,
+        )
+        if result.verified:
+            entry.duplicate = result.duplicate
+            batch.mark_verified(entry.rel_path)
+            verified_now.add(entry.rel_path)
+        else:
+            batch.mark_error(entry.rel_path, result.error or "verification failed")
+    return verified_now
+
+
+def _update_secondary_index(config: Config, state_dir: Path, batch: Batch) -> None:
+    """Record EXIF secondary keys for verified files (best-effort index)."""
+    index = load_index(state_dir / INDEX_FILENAME)
+    entries = []
+    for entry in batch.files:
+        if not entry.destination_verified:
+            continue
+        source = resolve_under_fuzzy(config.source_path, entry.rel_path)
+        secondary = extract_secondary_key(source) if source.is_file() else None
+        if secondary:
+            entries.append((secondary, entry.rel_path))
+    if entries:
+        record_index_entries(index, entries)
+    save_index(index, state_dir / INDEX_FILENAME)
 
 
 def finalize_batch(
@@ -82,24 +147,14 @@ def finalize_batch(
         raise StateError(f"state inconsistency: current batch {batch.batch_id} is already complete")
 
     now = clock.now()
-    if batch.ready_at is None or batch.push_completed_at is None:
-        raise StateError(
-            "batch is missing wait metadata (push_completed_at/ready_at); refusing to finalize"
-        )
-    if not skip_wait and not can_finalize(now, batch.ready_at):
-        remaining = batch.ready_at - now
-        raise WaitNotElapsedError(
-            f"wait period not elapsed: ready at {batch.ready_at.isoformat()}"
-            f" ({remaining} remaining)"
-        )
+    _check_wait(batch, now, skip_wait)
 
     report = run_preflight(config, device)
-    if report.failures:
-        report.raise_for_failures()
+    report.ensure_ok()
     serial = select_device(device, config).serial
 
     if dry_run:
-        pending = [entry for entry in batch.files if not entry.local_deleted]
+        pending = _pending_entries(batch)
         return FinalizeOutcome(
             performed=False,
             batch_id=batch.batch_id,
@@ -107,61 +162,21 @@ def finalize_batch(
             pending_bytes=sum(entry.size_bytes for entry in pending),
         )
 
-    pending_bytes = sum(
-        entry.size_bytes
-        for entry in batch.files
-        if not entry.destination_verified and not entry.local_deleted
-    )
-    free = destination_free_bytes(config.destination_path)
-    if free is not None:
-        reserve = config.reserve_windows.reserve_for(free)
-        if free < pending_bytes + reserve:
-            raise PreflightError(
-                f"destination drive is low on space: {pending_bytes} bytes to copy "
-                f"plus a {reserve}-byte reserve, {free} bytes free"
-            )
+    _ensure_destination_space(config, batch)
 
     listing = set(device.list_files(serial, config.android_path))
     if batch.archive_name in listing:
-        try:
-            device.remove(serial, _remote_path(config, batch.archive_name))
-        except DeviceError:
-            pass
+        best_effort_remove(device, serial, _remote_path(config, batch.archive_name))
         listing.discard(batch.archive_name)
 
     if batch.status is BatchStatus.PUSHED:
         begin_finalize(batch)
         save_batches(state, state_path)
 
-    verified_now: set[str] = set()
-    for entry in batch.files:
-        if entry.destination_verified:
-            continue
-        result = copy_verify(
-            config.source_path,
-            config.destination_path,
-            entry.rel_path,
-            expected_sha256=entry.sha256 or None,
-        )
-        if result.verified:
-            entry.duplicate = result.duplicate
-            batch.mark_verified(entry.rel_path)
-            verified_now.add(entry.rel_path)
-        else:
-            batch.mark_error(entry.rel_path, result.error or "verification failed")
+    verified_now = _copy_and_verify(config, batch)
     save_batches(state, state_path)
 
-    index = load_index(state_dir / INDEX_FILENAME)
-    entries = []
-    for entry in batch.files:
-        if not entry.destination_verified or not entry.sha256:
-            continue
-        source = resolve_under_fuzzy(config.source_path, entry.rel_path)
-        secondary = extract_secondary_key(source) if source.is_file() else None
-        entries.append((entry.sha256, secondary, entry.rel_path))
-    if entries:
-        record_index_entries(index, entries)
-        save_index(index, state_dir / INDEX_FILENAME)
+    _update_secondary_index(config, state_dir, batch)
 
     warnings: list[str] = []
     duplicates_moved = 0
@@ -190,76 +205,21 @@ def finalize_batch(
                     batch.mark_error(entry.rel_path, f"cannot hash source: {exc}")
                     save_batches(state, state_path)
                     continue
-        if entry.rel_path in absent:
-            # The device copy is gone (crash after rm, a timed-out rm that
-            # actually executed, or a manual delete): reconcile as deleted.
-            batch.mark_remote_deleted(entry.rel_path)
-            save_batches(state, state_path)
-        elif not entry.remote_deleted:
-            try:
-                device.remove(serial, _remote_path(config, entry.rel_path))
-                batch.mark_remote_deleted(entry.rel_path)
-                append_audit(
-                    log_dir,
-                    when=now,
-                    batch=batch.batch_id,
-                    path=entry.rel_path,
-                    scope="remote",
-                    result="deleted",
-                )
-            except DeviceError as exc:
-                batch.mark_error(entry.rel_path, f"remote delete failed: {exc}")
-                append_audit(
-                    log_dir,
-                    when=now,
-                    batch=batch.batch_id,
-                    path=entry.rel_path,
-                    scope="remote",
-                    result="failed",
-                )
-                save_batches(state, state_path)
-                continue
+        remote_gone = _delete_remote(
+            device, serial, config, batch, entry, absent, log_dir, now, state, state_path
+        )
+        if remote_gone:
+            continue
         if local_changed:
             warnings.append(f"{entry.rel_path}: source changed since push; local copy kept")
             save_batches(state, state_path)
             continue
-        try:
-            if local.exists():
-                if entry.duplicate:
-                    duplicates_dir = config.source_path.parent / "duplicates"
-                    target = duplicates_dir / Path(entry.rel_path)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(local), str(target))
-                    duplicates_moved += 1
-                    append_audit(
-                        log_dir,
-                        when=now,
-                        batch=batch.batch_id,
-                        path=entry.rel_path,
-                        scope="local",
-                        result="moved",
-                    )
-                else:
-                    local.unlink()
-                    append_audit(
-                        log_dir,
-                        when=now,
-                        batch=batch.batch_id,
-                        path=entry.rel_path,
-                        scope="local",
-                        result="deleted",
-                    )
-            batch.mark_local_deleted(entry.rel_path)
-        except OSError as exc:
-            batch.mark_error(entry.rel_path, f"local delete failed: {exc}")
-            append_audit(
-                log_dir,
-                when=now,
-                batch=batch.batch_id,
-                path=entry.rel_path,
-                scope="local",
-                result="failed",
-            )
+        stop, moved = _delete_local(config, batch, entry, local, log_dir, now)
+        if moved:
+            duplicates_moved += 1
+        if stop:
+            save_batches(state, state_path)
+            continue
         save_batches(state, state_path)
 
     try:
@@ -287,4 +247,110 @@ def finalize_batch(
 
 
 def _remote_path(config: Config, rel_path: str) -> str:
-    return f"{config.android_path.rstrip('/')}/{rel_path}"
+    return remote_join(config.android_path, rel_path)
+
+
+def _delete_remote(
+    device: Device,
+    serial: str,
+    config: Config,
+    batch: Batch,
+    entry,
+    absent: set[str],
+    log_dir: Path,
+    now,
+    state,
+    state_path: Path,
+) -> bool:
+    """Ensure the device copy is gone. Returns True when the caller should continue."""
+    if entry.rel_path in absent:
+        # The device copy is gone (crash after rm, a timed-out rm that
+        # actually executed, or a manual delete): reconcile as deleted.
+        batch.mark_remote_deleted(entry.rel_path)
+        save_batches(state, state_path)
+        return False
+    if entry.remote_deleted:
+        return False
+    try:
+        device.remove(serial, _remote_path(config, entry.rel_path))
+        batch.mark_remote_deleted(entry.rel_path)
+        append_audit(
+            log_dir,
+            when=now,
+            batch=batch.batch_id,
+            path=entry.rel_path,
+            scope="remote",
+            result="deleted",
+        )
+    except DeviceError as exc:
+        batch.mark_error(entry.rel_path, f"remote delete failed: {exc}")
+        append_audit(
+            log_dir,
+            when=now,
+            batch=batch.batch_id,
+            path=entry.rel_path,
+            scope="remote",
+            result="failed",
+        )
+        save_batches(state, state_path)
+        return True
+    return False
+
+
+def _delete_local(
+    config: Config,
+    batch: Batch,
+    entry,
+    local: Path,
+    log_dir: Path,
+    now,
+) -> tuple[bool, bool]:
+    """Delete or move the local source. Returns (continue_loop, moved)."""
+    try:
+        if local.exists():
+            if entry.duplicate:
+                duplicates_dir = config.source_path.parent / "duplicates"
+                target = duplicates_dir / Path(entry.rel_path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(local), str(target))
+                append_audit(
+                    log_dir,
+                    when=now,
+                    batch=batch.batch_id,
+                    path=entry.rel_path,
+                    scope="local",
+                    result="moved",
+                )
+                batch.mark_local_deleted(entry.rel_path)
+                return False, True
+            local.unlink()
+            append_audit(
+                log_dir,
+                when=now,
+                batch=batch.batch_id,
+                path=entry.rel_path,
+                scope="local",
+                result="deleted",
+            )
+        batch.mark_local_deleted(entry.rel_path)
+    except OSError as exc:
+        batch.mark_error(entry.rel_path, f"local delete failed: {exc}")
+        append_audit(
+            log_dir,
+            when=now,
+            batch=batch.batch_id,
+            path=entry.rel_path,
+            scope="local",
+            result="failed",
+        )
+        return True, False
+    return False, False
+
+
+def _pending_entries(batch: Batch) -> list:
+    """Files still needing copy/verify: neither verified nor locally deleted."""
+    return [
+        entry
+        for entry in batch.files
+        if not entry.destination_verified and not entry.local_deleted
+    ]

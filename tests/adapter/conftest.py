@@ -8,9 +8,9 @@ import pytest
 
 from pixle_backup.config import RetryPolicy
 from pixle_backup.device.adb import AdbDevice
+from tests.conftest import FAKE_ADB, FAKE_SERIAL, fake_adb_state, save_fake_adb_state
 
-FAKE_ADB = Path(__file__).resolve().parents[2] / "tools" / "fake_adb" / "fake_adb"
-SERIAL = "FAKE0001"
+SERIAL = FAKE_SERIAL
 
 
 @dataclass
@@ -43,18 +43,8 @@ def fake_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeEnv:
     state_path = tmp_path / "fake_adb_state.json"
     device_root = tmp_path / "device"
     device_root.mkdir()
-    state = {
-        "serial": SERIAL,
-        "state": "device",
-        "attached": True,
-        "free_bytes": 100 * 1024**3,
-        "device_root": str(device_root),
-        "capabilities": {"tar": True, "find": True, "rm": True, "df": True, "mkdir": True},
-        "fail_next": {},
-        "delay_ms": {},
-        "calls": [],
-    }
-    state_path.write_text(json.dumps(state), encoding="utf-8")
+    state = fake_adb_state(device_root)
+    save_fake_adb_state(state_path, state)
     monkeypatch.setenv("FAKE_ADB_STATE", str(state_path))
     return FakeEnv(
         state_path=state_path,

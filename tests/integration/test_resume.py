@@ -70,7 +70,9 @@ def test_resume_happy_path_copies_verifies_deletes_and_completes(push_env: PushE
     assert state.statistics.total_bytes_backed_up == 6
     assert state.statistics.total_batches_completed == 1
     index = load_index(env.state_dir / INDEX_FILENAME)
-    assert index.by_sha256[batch.files[0].sha256] == batch.files[0].rel_path
+    # Text/raw-byte fixtures carry no EXIF secondary key, so the
+    # secondary-only index stays empty here (hash dedup uses destination re-hash).
+    assert index.by_secondary == {}
 
 
 def test_missing_wait_metadata_is_a_hard_stop(push_env: PushEnv) -> None:

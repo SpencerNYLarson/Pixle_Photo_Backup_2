@@ -134,7 +134,6 @@ class BatchesState:
 @dataclass
 class DestinationIndex:
     schema: int = SCHEMA_VERSION
-    by_sha256: dict[str, str] = field(default_factory=dict)
     by_secondary: dict[str, str] = field(default_factory=dict)
 
 
@@ -245,14 +244,13 @@ def batches_state_from_dict(raw: dict[str, Any]) -> BatchesState:
 def index_to_dict(index: DestinationIndex) -> dict[str, Any]:
     return {
         "schema": SCHEMA_VERSION,
-        "by_sha256": dict(index.by_sha256),
         "by_secondary": dict(index.by_secondary),
     }
 
 
 def index_from_dict(raw: dict[str, Any]) -> DestinationIndex:
+    # by_sha256 was written by older versions and is ignored on read.
     return DestinationIndex(
         schema=SCHEMA_VERSION,
-        by_sha256={str(key): str(value) for key, value in raw.get("by_sha256", {}).items()},
         by_secondary={str(key): str(value) for key, value in raw.get("by_secondary", {}).items()},
     )
