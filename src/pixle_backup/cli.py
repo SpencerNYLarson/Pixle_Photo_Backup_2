@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -23,7 +24,7 @@ from pixle_backup.core.errors import (
 from pixle_backup.core.lock import RunLock
 from pixle_backup.core.manifest import BATCHES_FILENAME, abandon_batch, load_batches, save_batches
 from pixle_backup.device.adb import AdbDevice, resolve_adb_path
-from pixle_backup.device.base import Device, DeviceError
+from pixle_backup.device.base import Device, DeviceError, DeviceState
 from pixle_backup.device.sim import DEFAULT_SERIAL, SimDevice
 from pixle_backup.paths import log_dir, state_dir
 from pixle_backup.pipeline.finalize import finalize_batch
@@ -37,11 +38,74 @@ def build_device(config: Config) -> Device:
     mode = os.environ.get("PIXLE_DEVICE", "")
     if mode == "sim":
         root = Path(os.environ.get("PIXLE_SIM_ROOT") or (state_dir() / "sim"))
-        return SimDevice(root, serial=config.adb_serial or DEFAULT_SERIAL)
+        device = SimDevice(root, serial=config.adb_serial or DEFAULT_SERIAL)
+        _apply_sim_overrides(device)
+        return device
     if mode:
         raise ConfigError(f"unknown PIXLE_DEVICE mode: {mode!r}")
     adb_path = resolve_adb_path(config.adb_path)
     return AdbDevice(adb_path, retry=config.retry, timeouts=config.timeouts)
+
+
+_SIM_FAULT_KEYS = (
+    "fail_next_push",
+    "fail_next_extract",
+    "fail_next_list",
+    "fail_next_remove",
+    "corrupt_write",
+    "disconnect_mid_transfer",
+)
+
+
+def _apply_sim_overrides(device: SimDevice) -> None:
+    """Apply per-invocation sim overrides for tests (PIXLE_SIM_FAULTS).
+
+    Points at a JSON file, e.g. {"faults": {"fail_next_remove": true},
+    "device_state": "offline", "attached": true, "free_space_bytes": 10,
+    "battery_temp_c": 44.0}. Every key is optional; unknown keys are a
+    ConfigError (exit 3). No-op when PIXLE_SIM_FAULTS is unset.
+    """
+    path = os.environ.get("PIXLE_SIM_FAULTS")
+    if not path:
+        return
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"cannot read PIXLE_SIM_FAULTS file {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError("PIXLE_SIM_FAULTS file must hold a JSON object")
+    allowed = {"faults", "device_state", "attached", "free_space_bytes", "battery_temp_c"}
+    unknown = set(raw) - allowed
+    if unknown:
+        raise ConfigError(f"unknown PIXLE_SIM_FAULTS keys: {sorted(unknown)}")
+    faults = raw.get("faults", {})
+    if not isinstance(faults, dict):
+        raise ConfigError("PIXLE_SIM_FAULTS 'faults' must be an object")
+    unknown_faults = set(faults) - set(_SIM_FAULT_KEYS)
+    if unknown_faults:
+        raise ConfigError(f"unknown PIXLE_SIM_FAULTS fault keys: {sorted(unknown_faults)}")
+    for key in _SIM_FAULT_KEYS:
+        if key in faults:
+            setattr(device.faults, key, bool(faults[key]))
+    if "device_state" in raw:
+        try:
+            device.device_state = DeviceState(str(raw["device_state"]))
+        except ValueError as exc:
+            raise ConfigError(
+                f"PIXLE_SIM_FAULTS device_state invalid: {raw['device_state']!r}"
+            ) from exc
+    if "attached" in raw:
+        device.attached = bool(raw["attached"])
+    if "free_space_bytes" in raw:
+        free = raw["free_space_bytes"]
+        if isinstance(free, bool) or not isinstance(free, int) or free < 0:
+            raise ConfigError("PIXLE_SIM_FAULTS free_space_bytes must be an integer >= 0")
+        device.free_space_bytes = free
+    if "battery_temp_c" in raw:
+        temp = raw["battery_temp_c"]
+        if isinstance(temp, bool) or not isinstance(temp, (int, float)):
+            raise ConfigError("PIXLE_SIM_FAULTS battery_temp_c must be a number")
+        device.battery_temp_celsius = float(temp)
 
 
 def build_scheduler() -> Scheduler:
